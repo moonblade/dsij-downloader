@@ -452,19 +452,12 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
-            page.wait_for_timeout(2000)
+            page.wait_for_selector("a[href*='dsij-magazine-online'], a[href*='productid/22']", timeout=30000)
             
             logger.info("Clicking through to magazine subscription")
             magazine_link = page.locator("a[href*='dsij-magazine-online'], a[href*='productid/22']").first
-            if magazine_link.count() > 0:
-                magazine_link.click()
-                page.wait_for_load_state("domcontentloaded", timeout=60000)
-            else:
-                page.goto(
-                    "https://insights.dsij.in/subscription-dashboard/my-subscription/dsij-magazine-online/productid/22",
-                    wait_until="domcontentloaded",
-                    timeout=60000,
-                )
+            magazine_link.click()
+            page.wait_for_load_state("domcontentloaded", timeout=60000)
             
             page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export')", timeout=30000)
 
