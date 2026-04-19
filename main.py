@@ -454,9 +454,14 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             )
             page.wait_for_timeout(3000)
 
-            logger.info("Extracting latest issue metadata")
+            logger.info("Extracting latest issue metadata and PDF key")
             page_text = page.content()
-            vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
+            
+            pdf_key_match = re.search(r'productattachment/MagazineFNIIssues/[^"\']+\.pdf', page_text)
+            if not pdf_key_match:
+                pdf_key_match = re.search(r'DSIJ\d+\.pdf', page_text)
+            
+            vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*[,\s]*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
             if not vol_issue_match:
                 vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
             if not vol_issue_match:
@@ -479,24 +484,46 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 logger.info(f"Latest issue already cached at {filepath}; skipping download")
                 return filepath, metadata
 
-            logger.info("Finding PDF download button for latest issue")
-            download_btn = page.locator("button:has-text('Export to PDF'), button:has-text('Download PDF'), button.btn-danger:has-text('PDF')").first
-            if download_btn.count() == 0:
-                download_btn = page.locator("a[href$='.pdf'], a[href*='.pdf?'], a:has-text('Download'), a:has-text('PDF'), button:has-text('Download'), button:has-text('PDF')").first
-            if download_btn.count() == 0:
-                raise RuntimeError("Could not locate PDF download link/button for latest issue")
+            cookies = context.cookies()
+            cookie_str = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
+            
+            vol_num = metadata['vol']
+            issue_num = metadata['issue']
+            pdf_key = f"productattachment/MagazineFNIIssues/RPNRCKSMHD_DSIJ{vol_num}{issue_num}.pdf"
+            
+            if pdf_key_match:
+                pdf_key = pdf_key_match.group(0)
+                logger.info(f"Found PDF key in page: {pdf_key}")
+            else:
+                logger.info(f"Using constructed PDF key: {pdf_key}")
 
-            logger.info("Downloading latest issue PDF")
-            with page.expect_download(timeout=120000) as download_info:
-                download_btn.click()
-            download = download_info.value
-
-            downloaded_path = download.path()
-            if downloaded_path is None:
-                raise RuntimeError("Playwright download path is unavailable")
-
+            logger.info("Downloading PDF via API")
+            import urllib.request
+            import json as json_module
+            
+            api_url = "https://insights.dsij.in/api/download"
+            payload = json_module.dumps({
+                "api": "magazinefni",
+                "parameters": f"key={pdf_key}"
+            }).encode('utf-8')
+            
+            req = urllib.request.Request(
+                api_url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Cookie": cookie_str,
+                    "Origin": "https://insights.dsij.in",
+                    "Referer": "https://insights.dsij.in/subscription-dashboard/my-subscription/dsij-magazine-online/productid/22",
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
+                },
+                method="POST"
+            )
+            
             os.makedirs(cache_dir, exist_ok=True)
-            _ = Path(downloaded_path).replace(filepath)
+            with urllib.request.urlopen(req, timeout=120) as response:
+                with open(filepath, 'wb') as f:
+                    f.write(response.read())
 
             if not validate_pdf(filepath):
                 raise RuntimeError(f"Downloaded file is not a valid PDF: {filepath}")
