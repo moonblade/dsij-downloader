@@ -3,6 +3,7 @@ import sys
 import logging
 import re
 import subprocess
+import time
 import keyring
 import smtplib
 from pathlib import Path
@@ -441,14 +442,19 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
     cached_candidates = sorted(cache_dir.glob("dsij-*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
     if cached_candidates:
         cached_file = cached_candidates[0]
-        match = re.match(r"dsij-(?P<date>.+)\.pdf$", cached_file.name)
-        metadata = {
-            'vol': 'unknown',
-            'issue': 'unknown',
-            'date': match.group('date') if match else 'unknown-date',
-        }
-        logger.info(f"Latest issue already cached at {cached_file}; skipping download")
-        return cached_file, metadata
+        file_age_days = (time.time() - cached_file.stat().st_mtime) / (60 * 60 * 24)
+        
+        if file_age_days < 13:
+            match = re.match(r"dsij-(?P<date>.+)\.pdf$", cached_file.name)
+            metadata = {
+                'vol': 'unknown',
+                'issue': 'unknown',
+                'date': match.group('date') if match else 'unknown-date',
+            }
+            logger.info(f"Latest issue cached at {cached_file} ({file_age_days:.1f} days old); skipping download")
+            return cached_file, metadata
+        else:
+            logger.info(f"Cached file is {file_age_days:.1f} days old (>13 days); checking for new issue")
 
     if os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1":
         metadata = {'vol': '00', 'issue': '00', 'date': '2099-01-01'}
