@@ -448,7 +448,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
             logger.info("Navigating to magazine listing page")
             page.goto(
-                "https://www.dsij.in/dalal-street-investment-journal",
+                "https://insights.dsij.in/subscription-dashboard/my-subscription/dsij-magazine-online/productid/22",
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
