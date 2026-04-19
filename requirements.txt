@@ -1,2 +1,4 @@
 playwright
 keyring
+requests
+beautifulsoup4

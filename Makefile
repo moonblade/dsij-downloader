@@ -1,4 +1,4 @@
-.PHONY: setup install run
+.PHONY: setup setup-smtp install run
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
@@ -30,6 +30,23 @@ setup: $(VENV)
 		$(PYTHON) -c "import keyring; keyring.set_password('dsij.in', 'password', '$$dsij_password')"; \
 		echo "✓ Saved DSIJ password to keychain"; \
 	fi
+	@current=$$($(PYTHON) -c "import keyring; v=keyring.get_password('dsij.in', 'cache_path'); print(v or '')"); \
+	if [ -n "$$current" ]; then prompt="Enter cache directory path [$$current]: "; else prompt="Enter cache directory path (e.g., ~/.dsij): "; fi; \
+	read -p "$$prompt" cache_path; \
+	if [ -z "$$cache_path" ]; then cache_path="$$current"; fi; \
+	if [ -n "$$cache_path" ]; then \
+		$(PYTHON) -c "import keyring; keyring.set_password('dsij.in', 'cache_path', '$$cache_path')"; \
+		echo "✓ Saved cache path to keychain"; \
+	else echo "⚠ Skipped (no value)"; fi
+	@echo ""
+	@echo "Setup complete! Run 'make install' to install dependencies, then 'make run' to run."
+	@echo "To configure email sending, run 'make setup-smtp'"
+
+setup-smtp: $(VENV)
+	@$(PIP) show keyring >/dev/null 2>&1 || { echo "Error: keyring not found. Run 'make install' first."; exit 1; }
+	@echo "DSIJ Magazine Downloader - SMTP Setup"
+	@echo "======================================"
+	@echo "(Press Enter to keep existing value)"
 	@echo ""
 	@current=$$($(PYTHON) -c "import keyring; v=keyring.get_password('dsij.in', 'smtp_host'); print(v or '')"); \
 	if [ -n "$$current" ]; then prompt="Enter SMTP host [$$current]: "; else prompt="Enter SMTP host (e.g., smtp.gmail.com): "; fi; \
@@ -73,16 +90,8 @@ setup: $(VENV)
 		$(PYTHON) -c "import keyring; keyring.set_password('dsij.in', 'recipient_emails', '$$recipient_emails')"; \
 		echo "✓ Saved recipient emails to keychain"; \
 	else echo "⚠ Skipped (no value)"; fi
-	@current=$$($(PYTHON) -c "import keyring; v=keyring.get_password('dsij.in', 'cache_path'); print(v or '')"); \
-	if [ -n "$$current" ]; then prompt="Enter cache directory path [$$current]: "; else prompt="Enter cache directory path (e.g., ~/dsij-cache): "; fi; \
-	read -p "$$prompt" cache_path; \
-	if [ -z "$$cache_path" ]; then cache_path="$$current"; fi; \
-	if [ -n "$$cache_path" ]; then \
-		$(PYTHON) -c "import keyring; keyring.set_password('dsij.in', 'cache_path', '$$cache_path')"; \
-		echo "✓ Saved cache path to keychain"; \
-	else echo "⚠ Skipped (no value)"; fi
 	@echo ""
-	@echo "Setup complete! Run 'make install' to install dependencies, then 'make run' to run."
+	@echo "SMTP setup complete!"
 
 install: $(VENV)
 	$(PIP) install -r requirements.txt && $(PYTHON) -m playwright install chromium

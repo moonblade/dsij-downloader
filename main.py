@@ -2,7 +2,7 @@ import os
 import sys
 import logging
 import re
-import importlib
+import subprocess
 import keyring
 import smtplib
 from pathlib import Path
@@ -27,6 +27,7 @@ class LocatorLike(Protocol):
     def count(self) -> int: ...
     def fill(self, value: str) -> None: ...
     def click(self) -> None: ...
+    def type(self, text: str, *, delay: float | None = None) -> None: ...
 
 
 class DownloadLike(Protocol):
@@ -50,12 +51,14 @@ class PageLike(Protocol):
     def goto(self, url: str, wait_until: str, timeout: int) -> None: ...
     def locator(self, selector: str) -> LocatorLike: ...
     def wait_for_load_state(self, state: str, timeout: int) -> None: ...
+    def wait_for_selector(self, selector: str, timeout: int = 30000, state: str = "visible") -> None: ...
     def content(self) -> str: ...
     def expect_download(self, timeout: int) -> DownloadWaiterLike: ...
 
 
 class BrowserContextLike(Protocol):
     def new_page(self) -> PageLike: ...
+    def cookies(self) -> list[dict[str, str]]: ...
     def close(self) -> None: ...
 
 
@@ -246,6 +249,54 @@ def validate_pdf(filepath: Path) -> bool:
     return True
 
 
+def decrypt_pdf(encrypted_path: Path, decrypted_path: Path, password: str) -> bool:
+    """
+    Decrypt a PDF file using qpdf.
+    
+    Args:
+        encrypted_path: Path to encrypted PDF
+        decrypted_path: Path to write decrypted PDF
+        password: Password for decryption (DSIJ uses username email)
+        
+    Returns:
+        True on success, False on failure
+    """
+    try:
+        result = subprocess.run(
+            [
+                "qpdf",
+                "--decrypt",
+                f"--password={password}",
+                str(encrypted_path),
+                str(decrypted_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        
+        if result.returncode != 0:
+            logger.error(f"qpdf decryption failed: {result.stderr}")
+            return False
+        
+        if not validate_pdf(decrypted_path):
+            logger.error(f"Decrypted file is not a valid PDF: {decrypted_path}")
+            return False
+        
+        logger.info(f"Decrypted PDF to {decrypted_path}")
+        return True
+        
+    except FileNotFoundError:
+        logger.error("qpdf not found. Install with: brew install qpdf")
+        return False
+    except subprocess.TimeoutExpired:
+        logger.error("qpdf decryption timed out")
+        return False
+    except Exception as e:
+        logger.error(f"Failed to decrypt PDF: {e}")
+        return False
+
+
 def build_filename(metadata: dict[str, str]) -> str:
     """
     Build sanitized filename from metadata dictionary.
@@ -255,13 +306,10 @@ def build_filename(metadata: dict[str, str]) -> str:
                   e.g., {'vol': '41', 'issue': '11', 'date': '2024-01-15'}
         
     Returns:
-        Sanitized filename like "DSIJ_Vol41_Issue11_2024-01-15.pdf"
+        Sanitized filename like "dsij-2024-01-15.pdf"
     """
-    vol = metadata.get('vol', '')
-    issue = metadata.get('issue', '')
-    date = metadata.get('date', '')
-    
-    filename = f"DSIJ_Vol{vol}_Issue{issue}_{date}.pdf"
+    date = metadata.get('date', 'unknown-date')
+    filename = f"dsij-{date}.pdf"
     return sanitize_filename(filename)
 
 
@@ -346,14 +394,30 @@ Please see attached PDF.
         msg.attach(part)
         
         # Connect and send
-        logger.info(f"Connecting to SMTP server {smtp_config['host']}:{smtp_config['port']}")
-        with smtplib.SMTP(smtp_config['host'], int(smtp_config['port']), timeout=30) as server:
-            server.starttls()
-            server.login(smtp_config['user'], smtp_config['password'])
-            server.send_message(msg)
+        port = int(smtp_config['port'])
+        logger.info(f"Connecting to SMTP server {smtp_config['host']}:{port}")
         
-        logger.info(f"Email sent successfully to {len(recipients)} recipient(s)")
-        return True
+        if port == 465:
+            server = smtplib.SMTP_SSL(smtp_config['host'], port, timeout=120)
+        else:
+            server = smtplib.SMTP(smtp_config['host'], port, timeout=120)
+            server.ehlo()
+            logger.info("Starting TLS")
+            server.starttls()
+            server.ehlo()
+        
+        try:
+            logger.info("Logging in")
+            server.login(smtp_config['user'], smtp_config['password'])
+            logger.info(f"Sending message ({pdf_path.stat().st_size / 1024 / 1024:.1f}MB attachment)")
+            server.send_message(msg)
+            logger.info(f"Email sent successfully to {len(recipients)} recipient(s)")
+            return True
+        finally:
+            try:
+                server.quit()
+            except Exception:
+                pass
         
     except Exception as e:
         logger.error(f"Failed to send email: {e}")
@@ -374,16 +438,16 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
     Returns:
         Tuple of (filepath, metadata)
     """
-    cached_candidates = sorted(cache_dir.glob("DSIJ_Vol*_Issue*_*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cached_candidates = sorted(cache_dir.glob("dsij-*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
     if cached_candidates:
         cached_file = cached_candidates[0]
-        match = re.match(r"DSIJ_Vol(?P<vol>[^_]+)_Issue(?P<issue>[^_]+)_(?P<date>.+)\.pdf$", cached_file.name)
+        match = re.match(r"dsij-(?P<date>.+)\.pdf$", cached_file.name)
         metadata = {
-            'vol': match.group('vol') if match else 'unknown',
-            'issue': match.group('issue') if match else 'unknown',
+            'vol': 'unknown',
+            'issue': 'unknown',
             'date': match.group('date') if match else 'unknown-date',
         }
-        logger.info(f"Latest issue already cached at {cached_file}; skipping download and browser launch")
+        logger.info(f"Latest issue already cached at {cached_file}; skipping download")
         return cached_file, metadata
 
     if os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1":
@@ -401,10 +465,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
     logger.info("Launching browser for DSIJ login and download")
 
-    sync_playwright = cast(
-        SyncPlaywrightFactory,
-        importlib.import_module("playwright.sync_api").sync_playwright,
-    )
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -413,50 +474,48 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
         try:
             logger.info("Navigating to DSIJ login page")
-            page.goto("https://www.dsij.in/web/login", wait_until="domcontentloaded", timeout=60000)
+            page.goto("https://www.dsij.in/web/login", wait_until="networkidle", timeout=60000)
 
-            logger.info("Filling login credentials")
-            login_field = page.locator("input[name='login']")
-            if login_field.count() == 0:
-                login_field = page.locator("input[type='email'], input[name='username']").first
-            if login_field.count() == 0:
-                raise RuntimeError("Login field not found on DSIJ login page")
-            login_field.fill(username)
+            logger.info("Waiting for login field")
+            page.wait_for_selector("input#login", state="visible", timeout=30000)
+            
+            logger.info("Filling username")
+            page.fill("input#login", username)
 
-            password_field = page.locator("input[name='password'], input[type='password']").first
-            if password_field.count() == 0:
-                raise RuntimeError("Password field not found on DSIJ login page")
-            password_field.fill(password)
+            logger.info("Filling password")
+            page.fill("input#password", password)
 
-            logger.info("Submitting login form")
-            if page.locator("button[type='submit']").count() > 0:
-                page.locator("button[type='submit']").first.click()
-            elif page.locator("button:has-text('Log in')").count() > 0:
-                page.locator("button:has-text('Log in')").first.click()
-            elif page.locator("button:has-text('Login')").count() > 0:
-                page.locator("button:has-text('Login')").first.click()
-            else:
-                raise RuntimeError("Login submit button not found on DSIJ login page")
+            logger.info("Clicking submit button")
+            page.click("button[type='submit']")
 
             page.wait_for_load_state("networkidle", timeout=60000)
 
             logger.info("Verifying login success")
-            login_failed = page.locator(".alert-danger, .oe_login_form .text-danger, .o_login_alert").count() > 0
-            still_on_login_page = "/web/login" in page.url
-            if login_failed or still_on_login_page:
-                raise RuntimeError("DSIJ login failed: authentication was not successful")
+            current_url = page.url
+            logger.info(f"Current URL after login: {current_url}")
+            
+            if "/web/login" in current_url:
+                raise RuntimeError("DSIJ login failed: still on login page after submit")
+
+            logger.info(f"Login successful, now at: {current_url}")
 
             logger.info("Navigating to insights dashboard")
-            page.goto(
-                "https://insights.dsij.in/subscription-dashboard",
-                wait_until="domcontentloaded",
-                timeout=60000,
-            )
+            try:
+                response = page.goto(
+                    "https://insights.dsij.in/subscription-dashboard",
+                    wait_until="domcontentloaded",
+                    timeout=60000,
+                )
+                logger.info(f"Insights dashboard response status: {response.status if response else 'None'}")
+            except Exception as nav_error:
+                logger.info(f"Navigation error (may be expected): {nav_error}")
+                page.wait_for_load_state("networkidle", timeout=30000)
+            
+            logger.info(f"Current URL after insights nav: {page.url}")
             page.wait_for_selector("a[href*='dsij-magazine-online'], a[href*='productid/22']", timeout=30000)
             
             logger.info("Clicking through to magazine subscription")
-            magazine_link = page.locator("a[href*='dsij-magazine-online'], a[href*='productid/22']").first
-            magazine_link.click()
+            page.click("a[href*='dsij-magazine-online'], a[href*='productid/22']")
             page.wait_for_load_state("domcontentloaded", timeout=60000)
             
             page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export')", timeout=30000)
@@ -495,7 +554,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 return filepath, metadata
 
             cookies = context.cookies()
-            cookie_str = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
+            cookie_str = "; ".join([f"{c.get('name', '')}={c.get('value', '')}" for c in cookies])
             
             vol_num = metadata['vol']
             issue_num = metadata['issue']
@@ -531,14 +590,22 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             )
             
             os.makedirs(cache_dir, exist_ok=True)
+            
+            encrypted_path = cache_dir / f"encrypted_{filename}"
             with urllib.request.urlopen(req, timeout=120) as response:
-                with open(filepath, 'wb') as f:
+                with open(encrypted_path, 'wb') as f:
                     f.write(response.read())
 
-            if not validate_pdf(filepath):
-                raise RuntimeError(f"Downloaded file is not a valid PDF: {filepath}")
+            if not validate_pdf(encrypted_path):
+                raise RuntimeError(f"Downloaded file is not a valid PDF: {encrypted_path}")
 
-            logger.info(f"Downloaded latest issue to {filepath}")
+            logger.info(f"Downloaded encrypted PDF to {encrypted_path}")
+            
+            if not decrypt_pdf(encrypted_path, filepath, username):
+                raise RuntimeError(f"Failed to decrypt PDF with username as password")
+            
+            encrypted_path.unlink(missing_ok=True)
+            logger.info(f"Decrypted and saved to {filepath}")
             return filepath, metadata
 
         finally:
@@ -549,43 +616,38 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
 if __name__ == "__main__":
     try:
-        # Load all credentials
-        try:
-            credentials = load_all_credentials()
-        except ValueError as e:
-            logger.warning(f"Credentials load warning: {e}")
-            credentials = {}
-        
-        # Get cache directory
         cache_dir = get_cache_dir()
         
-        # Download latest issue
         mock_login = os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1"
         if mock_login:
             username = "mock-user"
             password = "mock-password"
         else:
-            username_val = credentials.get('DSIJ_USERNAME', '')
-            password_val = credentials.get('DSIJ_PASSWORD', '')
-            username = username_val if isinstance(username_val, str) else ''
-            password = password_val if isinstance(password_val, str) else ''
+            username = get_credential('DSIJ_USERNAME', 'dsij.in', 'username')
+            password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
         
+        logger.info(f"Using username: {username[:10]}...")
         filepath, metadata = download_latest_issue(username, password, cache_dir)
         logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
         
-        # Check if we should send email
-        recipients_val = credentials.get('RECIPIENT_EMAILS', [])
-        recipients = recipients_val if isinstance(recipients_val, list) else []
-        if not recipients or len(recipients) == 0:
-            logger.warning("No recipient emails configured - skipping email send")
+        try:
+            smtp_host = get_credential('SMTP_HOST', 'dsij.in', 'smtp_host')
+            smtp_port = get_credential('SMTP_PORT', smtp_host, 'port')
+            smtp_user = get_credential('SMTP_USER', smtp_host, 'user')
+            smtp_pass = get_credential('SMTP_PASS', smtp_host, 'password')
+            recipient_var = os.environ.get('RECIPIENT_EMAILS') or keyring.get_password('dsij.in', 'recipient_emails')
+            if not recipient_var:
+                raise ValueError("No recipient emails configured")
+            recipients = [email.strip() for email in recipient_var.split(',')]
+        except ValueError as e:
+            logger.warning(f"Email credentials not configured: {e} - skipping email send")
             sys.exit(0)
         
-        # Send email
         smtp_config: dict[str, str] = {
-            'host': str(credentials.get('SMTP_HOST', '')),
-            'port': str(credentials.get('SMTP_PORT', '')),
-            'user': str(credentials.get('SMTP_USER', '')),
-            'password': str(credentials.get('SMTP_PASS', '')),
+            'host': smtp_host,
+            'port': smtp_port,
+            'user': smtp_user,
+            'password': smtp_pass,
         }
         
         if send_email(smtp_config, recipients, metadata, filepath):
