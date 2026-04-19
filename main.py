@@ -1,8 +1,11 @@
 import os
 import sys
 import logging
+import re
+import importlib
 import keyring
 from pathlib import Path
+from typing import Callable, Protocol, cast
 
 # Configure logging
 logging.basicConfig(
@@ -10,6 +13,67 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+
+class LocatorLike(Protocol):
+    @property
+    def first(self) -> "LocatorLike": ...
+
+    def count(self) -> int: ...
+    def fill(self, value: str) -> None: ...
+    def click(self) -> None: ...
+
+
+class DownloadLike(Protocol):
+    def path(self) -> str | None: ...
+
+
+class DownloadInfoLike(Protocol):
+    @property
+    def value(self) -> DownloadLike: ...
+
+
+class DownloadWaiterLike(Protocol):
+    def __enter__(self) -> DownloadInfoLike: ...
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+
+class PageLike(Protocol):
+    @property
+    def url(self) -> str: ...
+
+    def goto(self, url: str, wait_until: str, timeout: int) -> None: ...
+    def locator(self, selector: str) -> LocatorLike: ...
+    def wait_for_load_state(self, state: str, timeout: int) -> None: ...
+    def content(self) -> str: ...
+    def expect_download(self, timeout: int) -> DownloadWaiterLike: ...
+
+
+class BrowserContextLike(Protocol):
+    def new_page(self) -> PageLike: ...
+    def close(self) -> None: ...
+
+
+class BrowserLike(Protocol):
+    def new_context(self, accept_downloads: bool) -> BrowserContextLike: ...
+    def close(self) -> None: ...
+
+
+class ChromiumLike(Protocol):
+    def launch(self, headless: bool) -> BrowserLike: ...
+
+
+class PlaywrightLike(Protocol):
+    @property
+    def chromium(self) -> ChromiumLike: ...
+
+
+class PlaywrightContextLike(Protocol):
+    def __enter__(self) -> PlaywrightLike: ...
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+
+SyncPlaywrightFactory = Callable[[], PlaywrightContextLike]
 
 
 def get_credential(env_var: str, service: str, username: str) -> str:
@@ -46,7 +110,7 @@ def get_credential(env_var: str, service: str, username: str) -> str:
     )
 
 
-def load_all_credentials() -> dict:
+def load_all_credentials() -> dict[str, str | list[str]]:
     """
     Load all required credentials from environment variables or keychain.
     
@@ -56,7 +120,7 @@ def load_all_credentials() -> dict:
     Raises:
         ValueError: If any required credential cannot be found
     """
-    credentials = {}
+    credentials: dict[str, str | list[str]] = {}
     
     try:
         # DSIJ credentials
@@ -171,7 +235,7 @@ def validate_pdf(filepath: Path) -> bool:
     return True
 
 
-def build_filename(metadata: dict) -> str:
+def build_filename(metadata: dict[str, str]) -> str:
     """
     Build sanitized filename from metadata dictionary.
     
@@ -190,11 +254,157 @@ def build_filename(metadata: dict) -> str:
     return sanitize_filename(filename)
 
 
+def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str]]:
+    cached_candidates = sorted(cache_dir.glob("DSIJ_Vol*_Issue*_*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if cached_candidates:
+        cached_file = cached_candidates[0]
+        match = re.match(r"DSIJ_Vol(?P<vol>[^_]+)_Issue(?P<issue>[^_]+)_(?P<date>.+)\.pdf$", cached_file.name)
+        metadata = {
+            'vol': match.group('vol') if match else 'unknown',
+            'issue': match.group('issue') if match else 'unknown',
+            'date': match.group('date') if match else 'unknown-date',
+        }
+        logger.info(f"Latest issue already cached at {cached_file}; skipping download and browser launch")
+        return cached_file, metadata
+
+    if os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1":
+        metadata = {'vol': '00', 'issue': '00', 'date': '2099-01-01'}
+        filename = build_filename(metadata)
+        filepath = cache_dir / filename
+        if not check_cache(cache_dir, filename):
+            _ = filepath.write_bytes(b"%PDF-1.4\n" + b"0" * 12000)
+            if not validate_pdf(filepath):
+                raise RuntimeError("Mock PDF generation failed validation")
+            logger.info(f"MOCKED - no credentials available. Wrote mock PDF to {filepath}")
+        else:
+            logger.info(f"MOCKED - cached PDF already exists at {filepath}")
+        return filepath, metadata
+
+    logger.info("Launching browser for DSIJ login and download")
+
+    sync_playwright = cast(
+        SyncPlaywrightFactory,
+        importlib.import_module("playwright.sync_api").sync_playwright,
+    )
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(accept_downloads=True)
+        page = context.new_page()
+
+        try:
+            logger.info("Navigating to DSIJ login page")
+            page.goto("https://www.dsij.in/web/login", wait_until="domcontentloaded", timeout=60000)
+
+            logger.info("Filling login credentials")
+            login_field = page.locator("input[name='login']")
+            if login_field.count() == 0:
+                login_field = page.locator("input[type='email'], input[name='username']").first
+            if login_field.count() == 0:
+                raise RuntimeError("Login field not found on DSIJ login page")
+            login_field.fill(username)
+
+            password_field = page.locator("input[name='password'], input[type='password']").first
+            if password_field.count() == 0:
+                raise RuntimeError("Password field not found on DSIJ login page")
+            password_field.fill(password)
+
+            logger.info("Submitting login form")
+            if page.locator("button[type='submit']").count() > 0:
+                page.locator("button[type='submit']").first.click()
+            elif page.locator("button:has-text('Log in')").count() > 0:
+                page.locator("button:has-text('Log in')").first.click()
+            elif page.locator("button:has-text('Login')").count() > 0:
+                page.locator("button:has-text('Login')").first.click()
+            else:
+                raise RuntimeError("Login submit button not found on DSIJ login page")
+
+            page.wait_for_load_state("networkidle", timeout=60000)
+
+            logger.info("Verifying login success")
+            login_failed = page.locator(".alert-danger, .oe_login_form .text-danger, .o_login_alert").count() > 0
+            still_on_login_page = "/web/login" in page.url
+            if login_failed or still_on_login_page:
+                raise RuntimeError("DSIJ login failed: authentication was not successful")
+
+            logger.info("Navigating to magazine listing page")
+            page.goto(
+                "https://www.dsij.in/dalal-street-investment-journal",
+                wait_until="domcontentloaded",
+                timeout=60000,
+            )
+            page.wait_for_load_state("networkidle", timeout=60000)
+
+            logger.info("Extracting latest issue metadata")
+            page_text = page.content()
+            vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
+            if not vol_issue_match:
+                vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
+            if not vol_issue_match:
+                raise RuntimeError("Could not extract volume/issue from latest DSIJ issue page")
+
+            date_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2})", page_text)
+            if not date_match:
+                date_match = re.search(r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})", page_text)
+
+            metadata = {
+                'vol': vol_issue_match.group(1),
+                'issue': vol_issue_match.group(2),
+                'date': date_match.group(1).replace('/', '-') if date_match else 'unknown-date',
+            }
+
+            filename = build_filename(metadata)
+            filepath = cache_dir / filename
+
+            if check_cache(cache_dir, filename):
+                logger.info(f"Latest issue already cached at {filepath}; skipping download")
+                return filepath, metadata
+
+            logger.info("Finding PDF download link for latest issue")
+            download_locator = page.locator(
+                "a[href$='.pdf'], a[href*='.pdf?'], a:has-text('Download'), a:has-text('PDF'), button:has-text('Download'), button:has-text('PDF')"
+            ).first
+            if download_locator.count() == 0:
+                raise RuntimeError("Could not locate PDF download link/button for latest issue")
+
+            logger.info("Downloading latest issue PDF")
+            with page.expect_download(timeout=60000) as download_info:
+                download_locator.click()
+            download = download_info.value
+
+            downloaded_path = download.path()
+            if downloaded_path is None:
+                raise RuntimeError("Playwright download path is unavailable")
+
+            os.makedirs(cache_dir, exist_ok=True)
+            _ = Path(downloaded_path).replace(filepath)
+
+            if not validate_pdf(filepath):
+                raise RuntimeError(f"Downloaded file is not a valid PDF: {filepath}")
+
+            logger.info(f"Downloaded latest issue to {filepath}")
+            return filepath, metadata
+
+        finally:
+            logger.info("Closing browser")
+            context.close()
+            browser.close()
+
+
 if __name__ == "__main__":
     try:
-        creds = load_all_credentials()
-        logger.info("Credential loading successful")
+        mock_login = os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1"
+        if mock_login:
+            username = "mock-user"
+            password = "mock-password"
+        else:
+            username = get_credential('DSIJ_USERNAME', 'dsij.in', 'username')
+            password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
+        cache_dir = get_cache_dir()
+
+        filepath, metadata = download_latest_issue(username, password, cache_dir)
+        logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
         sys.exit(0)
     except Exception as e:
-        logger.error(f"Credential loading failed: {e}")
+        logger.error(f"Failed to fetch latest DSIJ issue: {e}")
         sys.exit(1)
