@@ -425,7 +425,7 @@ Please see attached PDF.
         return False
 
 
-def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str]]:
+def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str], bool]:
     """
     Download the latest issue of DSIJ magazine.
     
@@ -437,7 +437,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
         cache_dir: Path to store downloaded PDFs
         
     Returns:
-        Tuple of (filepath, metadata)
+        Tuple of (filepath, metadata, is_new) where is_new indicates fresh download
     """
     cached_candidates = sorted(cache_dir.glob("dsij-*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
     if cached_candidates:
@@ -452,7 +452,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 'date': match.group('date') if match else 'unknown-date',
             }
             logger.info(f"Latest issue cached at {cached_file} ({file_age_days:.1f} days old); skipping download")
-            return cached_file, metadata
+            return cached_file, metadata, False
         else:
             logger.info(f"Cached file is {file_age_days:.1f} days old (>13 days); checking for new issue")
 
@@ -465,9 +465,10 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             if not validate_pdf(filepath):
                 raise RuntimeError("Mock PDF generation failed validation")
             logger.info(f"MOCKED - no credentials available. Wrote mock PDF to {filepath}")
+            return filepath, metadata, True
         else:
             logger.info(f"MOCKED - cached PDF already exists at {filepath}")
-        return filepath, metadata
+            return filepath, metadata, False
 
     logger.info("Launching browser for DSIJ login and download")
 
@@ -557,7 +558,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
             if check_cache(cache_dir, filename):
                 logger.info(f"Latest issue already cached at {filepath}; skipping download")
-                return filepath, metadata
+                return filepath, metadata, False
 
             cookies = context.cookies()
             cookie_str = "; ".join([f"{c.get('name', '')}={c.get('value', '')}" for c in cookies])
@@ -612,7 +613,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             encrypted_path.unlink(missing_ok=True)
             logger.info(f"Decrypted and saved to {filepath}")
-            return filepath, metadata
+            return filepath, metadata, True
 
         finally:
             logger.info("Closing browser")
@@ -633,8 +634,12 @@ if __name__ == "__main__":
             password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
         
         logger.info(f"Using username: {username[:10]}...")
-        filepath, metadata = download_latest_issue(username, password, cache_dir)
-        logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
+        filepath, metadata, is_new = download_latest_issue(username, password, cache_dir)
+        logger.info(f"Latest issue ready: {filepath} (metadata={metadata}, is_new={is_new})")
+        
+        if not is_new:
+            logger.info("Using cached file; skipping email send")
+            sys.exit(0)
         
         try:
             smtp_host = get_credential('SMTP_HOST', 'dsij.in', 'smtp_host')
