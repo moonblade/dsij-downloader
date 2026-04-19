@@ -4,8 +4,13 @@ import logging
 import re
 import importlib
 import keyring
+import smtplib
 from pathlib import Path
 from typing import Callable, Protocol, cast
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email.mime.text import MIMEText
+from email import encoders
 
 # Configure logging
 logging.basicConfig(
@@ -241,7 +246,7 @@ def build_filename(metadata: dict[str, str]) -> str:
     
     Args:
         metadata: Dictionary with keys 'vol', 'issue', 'date'
-                 e.g., {'vol': '41', 'issue': '11', 'date': '2024-01-15'}
+                  e.g., {'vol': '41', 'issue': '11', 'date': '2024-01-15'}
         
     Returns:
         Sanitized filename like "DSIJ_Vol41_Issue11_2024-01-15.pdf"
@@ -252,6 +257,101 @@ def build_filename(metadata: dict[str, str]) -> str:
     
     filename = f"DSIJ_Vol{vol}_Issue{issue}_{date}.pdf"
     return sanitize_filename(filename)
+
+
+def check_file_size(filepath: Path, max_mb: int = 25) -> bool:
+    """
+    Check if file size is under the specified limit.
+    
+    Args:
+        filepath: Path to file to check
+        max_mb: Maximum file size in megabytes (default: 25)
+        
+    Returns:
+        True if file < max_mb, False otherwise
+    """
+    if not filepath.exists():
+        logger.warning(f"File does not exist: {filepath}")
+        return False
+    
+    file_size_mb = filepath.stat().st_size / (1024 * 1024)
+    
+    if file_size_mb >= max_mb:
+        logger.warning(f"File size {file_size_mb:.2f}MB exceeds limit of {max_mb}MB: {filepath}")
+        return False
+    
+    return True
+
+
+def send_email(smtp_config: dict[str, str], recipients: list[str], metadata: dict[str, str], pdf_path: Path) -> bool:
+    """
+    Send email with PDF attachment via SMTP.
+    
+    Args:
+        smtp_config: Dictionary with keys 'host', 'port', 'user', 'password'
+        recipients: List of email addresses to send to
+        metadata: Dictionary with keys 'vol', 'issue', 'date' for subject line
+        pdf_path: Path to PDF file to attach
+        
+    Returns:
+        True on success, False on failure
+    """
+    try:
+        # Check file size before sending
+        if not check_file_size(pdf_path, max_mb=25):
+            logger.error(f"PDF file too large to send: {pdf_path}")
+            return False
+        
+        # Build email subject
+        vol = metadata.get('vol', '')
+        issue = metadata.get('issue', '')
+        date = metadata.get('date', '')
+        
+        if vol and issue and date:
+            subject = f"DSIJ Magazine - Vol.{vol} Issue No.{issue} - {date}"
+        else:
+            subject = "DSIJ Magazine - Latest Issue"
+        
+        # Create message
+        msg = MIMEMultipart()
+        msg['From'] = smtp_config['user']
+        msg['To'] = ', '.join(recipients)
+        msg['Subject'] = subject
+        
+        # Add plain text body
+        body = f"""
+Latest DSIJ Magazine Issue
+
+Volume: {vol}
+Issue: {issue}
+Date: {date}
+
+Please see attached PDF.
+"""
+        msg.attach(MIMEText(body, 'plain'))
+        
+        # Attach PDF
+        with open(pdf_path, 'rb') as attachment:
+            part = MIMEBase('application', 'octet-stream')
+            part.set_payload(attachment.read())
+        
+        encoders.encode_base64(part)
+        part.add_header('Content-Disposition', f'attachment; filename= {pdf_path.name}')
+        msg.attach(part)
+        
+        # Connect and send
+        logger.info(f"Connecting to SMTP server {smtp_config['host']}:{smtp_config['port']}")
+        with smtplib.SMTP(smtp_config['host'], int(smtp_config['port']), timeout=30) as server:
+            server.starttls()
+            server.login(smtp_config['user'], smtp_config['password'])
+            server.send_message(msg)
+        
+        logger.info(f"Email sent successfully to {len(recipients)} recipient(s)")
+        return True
+        
+    except Exception as e:
+        logger.error(f"Failed to send email: {e}")
+        return False
 
 
 def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str]]:
@@ -393,18 +493,52 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
 if __name__ == "__main__":
     try:
+        # Load all credentials
+        try:
+            credentials = load_all_credentials()
+        except ValueError as e:
+            logger.warning(f"Credentials load warning: {e}")
+            credentials = {}
+        
+        # Get cache directory
+        cache_dir = get_cache_dir()
+        
+        # Download latest issue
         mock_login = os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1"
         if mock_login:
             username = "mock-user"
             password = "mock-password"
         else:
-            username = get_credential('DSIJ_USERNAME', 'dsij.in', 'username')
-            password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
-        cache_dir = get_cache_dir()
-
+            username_val = credentials.get('DSIJ_USERNAME', '')
+            password_val = credentials.get('DSIJ_PASSWORD', '')
+            username = username_val if isinstance(username_val, str) else ''
+            password = password_val if isinstance(password_val, str) else ''
+        
         filepath, metadata = download_latest_issue(username, password, cache_dir)
         logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
-        sys.exit(0)
+        
+        # Check if we should send email
+        recipients_val = credentials.get('RECIPIENT_EMAILS', [])
+        recipients = recipients_val if isinstance(recipients_val, list) else []
+        if not recipients or len(recipients) == 0:
+            logger.warning("No recipient emails configured - skipping email send")
+            sys.exit(0)
+        
+        # Send email
+        smtp_config: dict[str, str] = {
+            'host': str(credentials.get('SMTP_HOST', '')),
+            'port': str(credentials.get('SMTP_PORT', '')),
+            'user': str(credentials.get('SMTP_USER', '')),
+            'password': str(credentials.get('SMTP_PASS', '')),
+        }
+        
+        if send_email(smtp_config, recipients, metadata, filepath):
+            logger.info("Email sent successfully")
+            sys.exit(0)
+        else:
+            logger.error("Failed to send email")
+            sys.exit(1)
+            
     except Exception as e:
         logger.error(f"Failed to fetch latest DSIJ issue: {e}")
         sys.exit(1)
