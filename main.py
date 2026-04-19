@@ -452,7 +452,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
-            page.wait_for_load_state("networkidle", timeout=60000)
+            page.wait_for_timeout(3000)
 
             logger.info("Extracting latest issue metadata")
             page_text = page.content()
