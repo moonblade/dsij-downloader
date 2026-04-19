@@ -1,13 +1,14 @@
 .PHONY: setup install run
 
-PYTHON := $(shell which python3)
+VENV := .venv
+PYTHON := $(VENV)/bin/python
+PIP := $(VENV)/bin/pip
 
-define get_or_keep
-$(shell $(PYTHON) -c "import keyring; v=keyring.get_password('$(1)', '$(2)'); print(v if v else '')" 2>/dev/null)
-endef
+$(VENV):
+	python3 -m venv $(VENV)
 
-setup:
-	@$(PYTHON) -c "import keyring" 2>/dev/null || { echo "Error: keyring not found. Run 'make install' first."; exit 1; }
+setup: $(VENV)
+	@$(PIP) show keyring >/dev/null 2>&1 || { echo "Error: keyring not found. Run 'make install' first."; exit 1; }
 	@echo "DSIJ Magazine Downloader - Credential Setup"
 	@echo "==========================================="
 	@echo "(Press Enter to keep existing value)"
@@ -83,8 +84,8 @@ setup:
 	@echo ""
 	@echo "Setup complete! Run 'make install' to install dependencies, then 'make run' to run."
 
-install:
-	$(PYTHON) -m pip install -r requirements.txt && $(PYTHON) -m playwright install chromium
+install: $(VENV)
+	$(PIP) install -r requirements.txt && $(PYTHON) -m playwright install chromium
 
 run:
 	$(PYTHON) main.py
