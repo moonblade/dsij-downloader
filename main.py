@@ -133,7 +133,7 @@ def load_all_credentials() -> dict[str, str | list[str]]:
         credentials['DSIJ_PASSWORD'] = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
         
         # SMTP host (needed for SMTP service name)
-        credentials['SMTP_HOST'] = get_credential('SMTP_HOST', 'SMTP_HOST', 'SMTP_HOST')
+        credentials['SMTP_HOST'] = get_credential('SMTP_HOST', 'dsij.in', 'smtp_host')
         
         # SMTP credentials using SMTP_HOST as service name
         smtp_service = credentials['SMTP_HOST']
@@ -144,7 +144,10 @@ def load_all_credentials() -> dict[str, str | list[str]]:
         # Recipient emails (comma-separated, strip whitespace)
         recipient_var = os.environ.get('RECIPIENT_EMAILS')
         if recipient_var is None or not recipient_var.strip():
-            raise ValueError("Credential not found: RECIPIENT_EMAILS (env var) or keyring service 'RECIPIENT_EMAILS' / username 'emails'")
+            # Try keyring fallback
+            recipient_var = keyring.get_password('dsij.in', 'recipient_emails')
+        if recipient_var is None or not recipient_var.strip():
+            raise ValueError("Credential not found: RECIPIENT_EMAILS (env var) or keyring service 'dsij.in' / username 'recipient_emails'")
         credentials['RECIPIENT_EMAILS'] = [email.strip() for email in recipient_var.split(',')]
         
         # Cache path
