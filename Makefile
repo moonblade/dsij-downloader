@@ -13,18 +13,18 @@ setup:
 	echo "$$dsij_password" | keyring set dsij.in password; \
 	echo "✓ Saved DSIJ password to keychain"
 	@echo ""
-	@read -p "Enter SMTP host (e.g., smtp.gmail.com): " smtp_host; \
-	echo "$$smtp_host" | keyring set SMTP_HOST SMTP_HOST; \
-	echo "✓ Saved SMTP host to keychain"; \
-	read -p "Enter SMTP port (usually 587): " smtp_port; \
-	echo "$$smtp_port" | keyring set "$$smtp_host" port; \
-	echo "✓ Saved SMTP port to keychain"; \
-	read -p "Enter SMTP username: " smtp_user; \
-	echo "$$smtp_user" | keyring set "$$smtp_host" user; \
-	echo "✓ Saved SMTP username to keychain"; \
-	read -sp "Enter SMTP password (app password for Gmail): " smtp_pass; \
-	echo ""; \
-	echo "$$smtp_pass" | keyring set "$$smtp_host" password; \
+	@read -p "Enter SMTP host (e.g., smtp.gmail.com): " smtp_host && \
+	echo "$$smtp_host" | keyring set SMTP_HOST SMTP_HOST && \
+	echo "✓ Saved SMTP host to keychain" && \
+	read -p "Enter SMTP port (usually 587): " smtp_port && \
+	echo "$$smtp_port" | keyring set "$$smtp_host" port && \
+	echo "✓ Saved SMTP port to keychain" && \
+	read -p "Enter SMTP username: " smtp_user && \
+	echo "$$smtp_user" | keyring set "$$smtp_host" user && \
+	echo "✓ Saved SMTP username to keychain" && \
+	read -sp "Enter SMTP password (app password for Gmail): " smtp_pass && \
+	echo "" && \
+	echo "$$smtp_pass" | keyring set "$$smtp_host" password && \
 	echo "✓ Saved SMTP password to keychain"
 	@echo ""
 	@read -p "Enter recipient emails (comma-separated): " recipient_emails; \
