@@ -163,7 +163,7 @@ def load_all_credentials() -> dict[str, str | list[str]]:
 
 def get_cache_dir() -> Path:
     """
-    Get cache directory from environment variable.
+    Get cache directory from environment variable or keychain.
     
     Creates directory if it doesn't exist.
     
@@ -171,12 +171,15 @@ def get_cache_dir() -> Path:
         Path object pointing to cache directory
         
     Raises:
-        ValueError: If DSIJ_CACHE_PATH environment variable is not set
+        ValueError: If DSIJ_CACHE_PATH is not set in env or keychain
     """
     cache_path = os.environ.get('DSIJ_CACHE_PATH')
     if not cache_path:
-        raise ValueError("DSIJ_CACHE_PATH environment variable is not set")
+        cache_path = keyring.get_password('dsij.in', 'cache_path')
+    if not cache_path:
+        raise ValueError("DSIJ_CACHE_PATH not set in environment or keychain")
     
+    cache_path = os.path.expanduser(cache_path)
     os.makedirs(cache_path, exist_ok=True)
     return Path(cache_path)
 
