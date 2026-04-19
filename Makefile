@@ -1,4 +1,4 @@
-.PHONY: setup install
+.PHONY: setup install run
 
 setup:
 	@python3 -c "import keyring" 2>/dev/null || { echo "Error: keyring not found. Run 'pip install keyring' first."; exit 1; }
@@ -38,3 +38,6 @@ setup:
 
 install:
 	pip install -r requirements.txt && playwright install chromium
+
+run:
+	python3 main.py
