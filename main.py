@@ -479,16 +479,16 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 logger.info(f"Latest issue already cached at {filepath}; skipping download")
                 return filepath, metadata
 
-            logger.info("Finding PDF download link for latest issue")
-            download_locator = page.locator(
-                "a[href$='.pdf'], a[href*='.pdf?'], a:has-text('Download'), a:has-text('PDF'), button:has-text('Download'), button:has-text('PDF')"
-            ).first
-            if download_locator.count() == 0:
+            logger.info("Finding PDF download button for latest issue")
+            download_btn = page.locator("button:has-text('Export to PDF'), button:has-text('Download PDF'), button.btn-danger:has-text('PDF')").first
+            if download_btn.count() == 0:
+                download_btn = page.locator("a[href$='.pdf'], a[href*='.pdf?'], a:has-text('Download'), a:has-text('PDF'), button:has-text('Download'), button:has-text('PDF')").first
+            if download_btn.count() == 0:
                 raise RuntimeError("Could not locate PDF download link/button for latest issue")
 
             logger.info("Downloading latest issue PDF")
-            with page.expect_download(timeout=60000) as download_info:
-                download_locator.click()
+            with page.expect_download(timeout=120000) as download_info:
+                download_btn.click()
             download = download_info.value
 
             downloaded_path = download.path()
