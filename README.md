@@ -1,76 +1,131 @@
 # DSIJ Magazine Downloader
 
-A Python script to automatically download the latest bi-weekly Dalal Street Investment Journal (DSIJ) magazine and email it to multiple recipients.
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+Automatically download and email the latest [Dalal Street Investment Journal (DSIJ)](https://www.dsij.in/) magazine PDFs. Perfect for subscribers who want their bi-weekly issues delivered straight to their inbox.
+
+## Features
+
+- 🔐 **Secure credential storage** via macOS Keychain / system keyring
+- 🌐 **Automated login** using Playwright browser automation
+- 🔓 **PDF decryption** with qpdf (PDFs are encrypted with subscriber email)
+- 📧 **Email delivery** via Gmail SMTP (or any SMTP provider)
+- 💾 **Smart caching** to avoid re-downloading existing issues
+- 📅 **Scheduler-friendly** - safe to run daily, only downloads new issues
 
 ## Prerequisites
 
 - Python 3.9+
-- Playwright (Chromium)
+- [qpdf](https://github.com/qpdf/qpdf) for PDF decryption
+- A valid DSIJ subscription
 
-## Installation
+### Install qpdf
 
-1. Install dependencies:
-   ```bash
-   pip install playwright keyring
-   ```
-2. Install Chromium browser for Playwright:
-   ```bash
-   playwright install chromium
-   ```
-
-## Environment Variables
-
-The script uses environment variables for configuration. You can also use the system keychain (see below) for most values.
-
-| Variable | Description | Keychain Service | Keychain User |
-|----------|-------------|------------------|---------------|
-| `DSIJ_USERNAME` | DSIJ website login email | `dsij.in` | `username` |
-| `DSIJ_PASSWORD` | DSIJ website login password | `dsij.in` | `password` |
-| `SMTP_HOST` | SMTP server host (e.g., smtp.gmail.com) | `SMTP_HOST` | `SMTP_HOST` |
-| `SMTP_PORT` | SMTP server port (usually 587 for STARTTLS) | `[SMTP_HOST]` | `port` |
-| `SMTP_USER` | SMTP username | `[SMTP_HOST]` | `user` |
-| `SMTP_PASS` | SMTP password | `[SMTP_HOST]` | `password` |
-| `RECIPIENT_EMAILS` | Comma-separated list of recipient emails | N/A | N/A |
-| `DSIJ_CACHE_PATH` | Path to store downloaded PDFs | `dsij.in` | `cache_path` |
-
-## Keychain Setup
-
-For better security, you can store credentials in your system's keychain using the `keyring` CLI:
-
-### DSIJ Credentials
 ```bash
-keyring set dsij.in username your_email@example.com
-keyring set dsij.in password your_secret_password
-keyring set dsij.in cache_path /path/to/save/pdfs
+# macOS
+brew install qpdf
+
+# Ubuntu/Debian
+sudo apt-get install qpdf
+
+# Windows
+choco install qpdf
 ```
 
-### SMTP Credentials
+## Quick Start
+
 ```bash
-keyring set SMTP_HOST SMTP_HOST smtp.gmail.com
-keyring set smtp.gmail.com port 587
-keyring set smtp.gmail.com user your_smtp_user
-keyring set smtp.gmail.com password your_smtp_password
+# Clone the repository
+git clone https://github.com/moonblade/dsij-downloader.git
+cd dsij-downloader
+
+# Install dependencies
+make install
+
+# Configure DSIJ credentials
+make setup
+
+# (Optional) Configure email delivery
+make setup-smtp
+
+# Run
+make run
 ```
 
-## Usage
+## Configuration
 
-Run the script manually:
+### DSIJ Credentials (`make setup`)
+
+| Setting | Description |
+|---------|-------------|
+| DSIJ Username | Your DSIJ login email |
+| DSIJ Password | Your DSIJ login password |
+| Cache Path | Directory to store downloaded PDFs (e.g., `~/.dsij`) |
+
+### SMTP Settings (`make setup-smtp`)
+
+| Setting | Description |
+|---------|-------------|
+| SMTP Host | e.g., `smtp.gmail.com` |
+| SMTP Port | `587` (STARTTLS) or `465` (SSL) |
+| SMTP User | Your email address |
+| SMTP Password | App password (for Gmail, generate at [myaccount.google.com](https://myaccount.google.com/apppasswords)) |
+| Recipient Emails | Comma-separated list of recipients |
+
+### Environment Variables (Alternative)
+
+You can also use environment variables instead of the keychain:
+
+| Variable | Description |
+|----------|-------------|
+| `DSIJ_USERNAME` | DSIJ login email |
+| `DSIJ_PASSWORD` | DSIJ login password |
+| `DSIJ_CACHE_PATH` | PDF storage directory |
+| `SMTP_HOST` | SMTP server hostname |
+| `SMTP_PORT` | SMTP server port |
+| `SMTP_USER` | SMTP username |
+| `SMTP_PASS` | SMTP password |
+| `RECIPIENT_EMAILS` | Comma-separated recipient list |
+
+## Scheduling
+
+The magazine is released bi-weekly. The script is idempotent - run it as often as you like; it only downloads new issues.
+
+### Cron (Linux/macOS)
+
 ```bash
-python main.py
+# Every Thursday at 9 AM
+0 9 * * 4 cd /path/to/dsij-downloader && make run >> /var/log/dsij.log 2>&1
 ```
 
-### Scheduling
+### launchd (macOS)
 
-The magazine is released bi-weekly on Thursdays. The script handles caching, so you can safely run it weekly or even daily. It will only download and email if a new issue is found (or if the cache is empty).
-
-#### Cron Example (Weekly on Thursday)
-```cron
-0 9 * * 4 cd /path/to/project && /path/to/venv/bin/python main.py
-```
+Create `~/Library/LaunchAgents/com.dsij.downloader.plist` and load with `launchctl load`.
 
 ## Troubleshooting
 
-- **Credentials Not Found**: Ensure environment variables are set or keychain entries are correctly created. The script checks `env` first, then `keyring`.
-- **SMTP Errors**: Verify your SMTP host, port, and credentials. Gmail users may need an "App Password". Ensure STARTTLS is supported.
-- **Playwright Errors**: Run `playwright install chromium` to ensure the browser is installed. If running in a headless environment, ensure all system dependencies are met.
-- **File Too Large**: The script has a 25MB limit for email attachments to prevent failures with most email providers.
+| Issue | Solution |
+|-------|----------|
+| **Login fails** | Verify credentials with `make setup`. Check if DSIJ website is accessible. |
+| **qpdf not found** | Install qpdf: `brew install qpdf` |
+| **Email timeout** | Large PDFs (~12MB) may take 1-2 minutes to send. Timeout is set to 120s. |
+| **Gmail auth error** | Use an [App Password](https://myaccount.google.com/apppasswords), not your regular password. |
+| **Playwright error** | Run `make install` to reinstall Chromium. |
+
+## How It Works
+
+1. **Login**: Uses Playwright to authenticate with DSIJ website
+2. **Navigate**: Browses to the magazine subscription dashboard
+3. **Download**: Fetches the encrypted PDF via DSIJ's API
+4. **Decrypt**: Uses qpdf with your email as the password
+5. **Save**: Stores as `dsij-{date}.pdf` in your cache directory
+6. **Email**: Sends to configured recipients via SMTP
+
+## License
+
+MIT License - see [LICENSE](LICENSE) for details.
+
+## Disclaimer
+
+This tool is for personal use by DSIJ subscribers. Please respect DSIJ's terms of service and do not redistribute downloaded content.
