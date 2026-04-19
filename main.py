@@ -452,7 +452,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
-            page.wait_for_timeout(5000)
+            page.wait_for_selector("img[alt='Magazine Cover'], .magazine-cover, button:has-text('PDF')", timeout=30000)
 
             logger.info("Extracting latest issue metadata and PDF key")
             page_text = page.content()
