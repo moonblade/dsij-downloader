@@ -355,6 +355,19 @@ Please see attached PDF.
 
 
 def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str]]:
+    """
+    Download the latest issue of DSIJ magazine.
+    
+    Checks cache first. If not found, uses Playwright to login and download.
+    
+    Args:
+        username: DSIJ website username
+        password: DSIJ website password
+        cache_dir: Path to store downloaded PDFs
+        
+    Returns:
+        Tuple of (filepath, metadata)
+    """
     cached_candidates = sorted(cache_dir.glob("DSIJ_Vol*_Issue*_*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
     if cached_candidates:
         cached_file = cached_candidates[0]
