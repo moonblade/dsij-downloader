@@ -452,7 +452,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 wait_until="domcontentloaded",
                 timeout=60000,
             )
-            page.wait_for_timeout(3000)
+            page.wait_for_timeout(5000)
 
             logger.info("Extracting latest issue metadata and PDF key")
             page_text = page.content()
@@ -463,8 +463,11 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*[,\s]*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
             if not vol_issue_match:
+                vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)", page_text, re.IGNORECASE)
+            if not vol_issue_match:
                 vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
             if not vol_issue_match:
+                logger.error("Page content sample: " + page_text[:2000])
                 raise RuntimeError("Could not extract volume/issue from latest DSIJ issue page")
 
             date_match = re.search(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2})", page_text)
