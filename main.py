@@ -399,9 +399,9 @@ Please see attached PDF.
         logger.info(f"Connecting to SMTP server {smtp_config['host']}:{port}")
         
         if port == 465:
-            server = smtplib.SMTP_SSL(smtp_config['host'], port, timeout=120)
+            server = smtplib.SMTP_SSL(smtp_config['host'], port, timeout=300)
         else:
-            server = smtplib.SMTP(smtp_config['host'], port, timeout=120)
+            server = smtplib.SMTP(smtp_config['host'], port, timeout=300)
             server.ehlo()
             logger.info("Starting TLS")
             server.starttls()
