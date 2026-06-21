@@ -479,9 +479,19 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
         context = browser.new_context(accept_downloads=True)
         page = context.new_page()
 
+        def save_debug_html(step: str) -> None:
+            """Save current page HTML to cache_dir for debugging."""
+            try:
+                debug_path = cache_dir / f"debug_{step}.html"
+                debug_path.write_text(page.content(), encoding="utf-8")
+                logger.info(f"Debug HTML saved: {debug_path}")
+            except Exception as e:
+                logger.warning(f"Could not save debug HTML for step '{step}': {e}")
+
         try:
             logger.info("Navigating to DSIJ login page")
             page.goto("https://www.dsij.in/web/login", wait_until="networkidle", timeout=60000)
+            save_debug_html("01_login_page")
 
             logger.info("Waiting for login field")
             page.wait_for_selector("input#login", state="visible", timeout=30000)
@@ -496,6 +506,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             page.click("button[type='submit']")
 
             page.wait_for_load_state("networkidle", timeout=60000)
+            save_debug_html("02_after_login")
 
             logger.info("Verifying login success")
             current_url = page.url
@@ -519,6 +530,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                 page.wait_for_load_state("networkidle", timeout=30000)
             
             logger.info(f"Current URL after insights nav: {page.url}")
+            save_debug_html("03_insights_dashboard")
             page.wait_for_selector("a[href*='dsij-magazine-online'], a[href*='productid/22']", timeout=30000)
             
             logger.info("Clicking through to magazine subscription")
@@ -526,6 +538,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             page.wait_for_load_state("domcontentloaded", timeout=60000)
             
             page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export')", timeout=30000)
+            save_debug_html("04_magazine_page")
 
             logger.info("Extracting latest issue metadata and PDF key")
             page_text = page.content()
@@ -600,8 +613,17 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             encrypted_path = cache_dir / f"encrypted_{filename}"
             with urllib.request.urlopen(req, timeout=120) as response:
+                response_bytes = response.read()
                 with open(encrypted_path, 'wb') as f:
-                    f.write(response.read())
+                    f.write(response_bytes)
+                # Save first 2KB of response for debugging if it's not a PDF
+                if not response_bytes[:4] == b'%PDF':
+                    debug_response_path = cache_dir / "debug_05_download_response.txt"
+                    try:
+                        debug_response_path.write_bytes(response_bytes[:2048])
+                        logger.warning(f"Download response does not look like PDF, saved first 2KB to {debug_response_path}")
+                    except Exception:
+                        pass
 
             if not validate_pdf(encrypted_path):
                 raise RuntimeError(f"Downloaded file is not a valid PDF: {encrypted_path}")
