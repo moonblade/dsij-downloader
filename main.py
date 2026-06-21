@@ -614,16 +614,25 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             encrypted_path = cache_dir / f"encrypted_{filename}"
             with urllib.request.urlopen(req, timeout=120) as response:
                 response_bytes = response.read()
-                with open(encrypted_path, 'wb') as f:
-                    f.write(response_bytes)
-                # Save first 2KB of response for debugging if it's not a PDF
-                if not response_bytes[:4] == b'%PDF':
-                    debug_response_path = cache_dir / "debug_05_download_response.txt"
-                    try:
-                        debug_response_path.write_bytes(response_bytes[:2048])
-                        logger.warning(f"Download response does not look like PDF, saved first 2KB to {debug_response_path}")
-                    except Exception:
-                        pass
+
+            # API may return JSON with a fallbackUrl (pre-signed S3 URL) instead of raw PDF
+            if response_bytes[:1] == b'{':
+                try:
+                    api_json = json_module.loads(response_bytes)
+                    fallback_url = api_json.get("fallbackUrl") or api_json.get("url") or api_json.get("downloadUrl")
+                    if fallback_url:
+                        logger.info(f"API returned redirect URL, downloading from S3: {fallback_url[:80]}...")
+                        s3_req = urllib.request.Request(fallback_url, headers={"User-Agent": "Mozilla/5.0"})
+                        with urllib.request.urlopen(s3_req, timeout=120) as s3_response:
+                            response_bytes = s3_response.read()
+                    else:
+                        logger.error(f"API returned unexpected JSON (no fallbackUrl): {response_bytes[:500]}")
+                        raise RuntimeError("API returned JSON without a download URL")
+                except json_module.JSONDecodeError:
+                    pass  # not JSON, fall through to PDF validation
+
+            with open(encrypted_path, 'wb') as f:
+                f.write(response_bytes)
 
             if not validate_pdf(encrypted_path):
                 raise RuntimeError(f"Downloaded file is not a valid PDF: {encrypted_path}")
