@@ -3,6 +3,7 @@ FROM python:3.12-slim
 # Install system dependencies: qpdf for PDF decryption, Playwright Chromium deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     qpdf \
+    ghostscript \
     # Playwright Chromium runtime dependencies
     libnss3 \
     libatk1.0-0 \

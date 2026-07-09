@@ -338,6 +338,56 @@ def check_file_size(filepath: Path, max_mb: int = 25) -> bool:
     return True
 
 
+def compress_pdf(input_path: Path, output_path: Path, quality: str = "/ebook") -> bool:
+    """
+    Compress a PDF using ghostscript.
+
+    Args:
+        input_path: Path to input PDF
+        output_path: Path to write compressed PDF
+        quality: Ghostscript PDFSETTINGS preset (/screen, /ebook, /printer, /prepress)
+
+    Returns:
+        True on success, False on failure
+    """
+    try:
+        result = subprocess.run(
+            [
+                "gs",
+                "-sDEVICE=pdfwrite",
+                "-dCompatibilityLevel=1.4",
+                f"-dPDFSETTINGS={quality}",
+                "-dNOPAUSE",
+                "-dQUIET",
+                "-dBATCH",
+                f"-sOutputFile={output_path}",
+                str(input_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode != 0:
+            logger.error(f"ghostscript compression failed: {result.stderr}")
+            return False
+        if not validate_pdf(output_path):
+            logger.error(f"Compressed file is not a valid PDF: {output_path}")
+            return False
+        original_mb = input_path.stat().st_size / (1024 * 1024)
+        compressed_mb = output_path.stat().st_size / (1024 * 1024)
+        logger.info(f"Compressed PDF {original_mb:.1f}MB -> {compressed_mb:.1f}MB ({quality})")
+        return True
+    except FileNotFoundError:
+        logger.error("ghostscript (gs) not found")
+        return False
+    except subprocess.TimeoutExpired:
+        logger.error("ghostscript compression timed out")
+        return False
+    except Exception as e:
+        logger.error(f"Failed to compress PDF: {e}")
+        return False
+
+
 def send_email(smtp_config: dict[str, str], recipients: list[str], metadata: dict[str, str], pdf_path: Path) -> bool:
     """
     Send email with PDF attachment via SMTP.
@@ -352,10 +402,21 @@ def send_email(smtp_config: dict[str, str], recipients: list[str], metadata: dic
         True on success, False on failure
     """
     try:
-        # Check file size before sending
+        # Check file size before sending; attempt ghostscript compression if too large
         if not check_file_size(pdf_path, max_mb=25):
-            logger.error(f"PDF file too large to send: {pdf_path}")
-            return False
+            logger.warning(f"PDF too large ({pdf_path.stat().st_size / 1024 / 1024:.1f}MB), attempting ghostscript compression")
+            compressed_path = pdf_path.with_suffix(".compressed.pdf")
+            if compress_pdf(pdf_path, compressed_path):
+                if check_file_size(compressed_path, max_mb=25):
+                    logger.info(f"Using compressed PDF for email: {compressed_path}")
+                    pdf_path = compressed_path
+                else:
+                    compressed_path.unlink(missing_ok=True)
+                    logger.error(f"Compressed PDF still too large to send: {pdf_path}")
+                    return False
+            else:
+                logger.error(f"PDF compression failed, cannot send: {pdf_path}")
+                return False
         
         # Build email subject
         vol = metadata.get('vol', '')
@@ -444,7 +505,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
         cached_file = cached_candidates[0]
         file_age_days = (time.time() - cached_file.stat().st_mtime) / (60 * 60 * 24)
         
-        if file_age_days < 13:
+        if file_age_days < 8:
             match = re.match(r"dsij-(?P<date>.+)\.pdf$", cached_file.name)
             metadata = {
                 'vol': 'unknown',
