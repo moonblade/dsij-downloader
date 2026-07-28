@@ -3,7 +3,6 @@ import sys
 import logging
 import re
 import subprocess
-import time
 import keyring
 import smtplib
 from pathlib import Path
@@ -217,6 +216,38 @@ def check_cache(cache_dir: Path, filename: str) -> bool:
     """
     filepath = cache_dir / filename
     return filepath.exists()
+
+
+def sent_marker_path(cache_dir: Path, filename: str) -> Path:
+    """Return the path for the sent-marker file for a given PDF filename."""
+    return cache_dir / (filename + ".sent")
+
+
+def was_sent(cache_dir: Path, filename: str) -> bool:
+    """
+    Check if an email was already sent for the given issue PDF.
+
+    Args:
+        cache_dir: Path to cache directory
+        filename: PDF filename (e.g. 'dsij-2026-07-16.pdf')
+
+    Returns:
+        True if the sent marker exists, False otherwise
+    """
+    return sent_marker_path(cache_dir, filename).exists()
+
+
+def mark_sent(cache_dir: Path, filename: str) -> None:
+    """
+    Record that an email was successfully sent for the given issue PDF.
+
+    Args:
+        cache_dir: Path to cache directory
+        filename: PDF filename (e.g. 'dsij-2026-07-16.pdf')
+    """
+    marker = sent_marker_path(cache_dir, filename)
+    marker.write_text(f"sent\n", encoding="utf-8")
+    logger.info(f"Sent marker written: {marker}")
 
 
 def validate_pdf(filepath: Path) -> bool:
@@ -486,37 +517,22 @@ Please see attached PDF.
         return False
 
 
-def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str], bool]:
+def download_latest_issue(username: str, password: str, cache_dir: Path) -> tuple[Path, dict[str, str]]:
     """
     Download the latest issue of DSIJ magazine.
-    
-    Checks cache first. If not found, uses Playwright to login and download.
-    
+
+    Always navigates to the site to determine the current issue. Downloads the
+    PDF only if it is not already cached locally. Email-send tracking is handled
+    separately via sent-marker files (see was_sent / mark_sent).
+
     Args:
         username: DSIJ website username
         password: DSIJ website password
         cache_dir: Path to store downloaded PDFs
-        
-    Returns:
-        Tuple of (filepath, metadata, is_new) where is_new indicates fresh download
-    """
-    cached_candidates = sorted(cache_dir.glob("dsij-*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if cached_candidates:
-        cached_file = cached_candidates[0]
-        file_age_days = (time.time() - cached_file.stat().st_mtime) / (60 * 60 * 24)
-        
-        if file_age_days < 8:
-            match = re.match(r"dsij-(?P<date>.+)\.pdf$", cached_file.name)
-            metadata = {
-                'vol': 'unknown',
-                'issue': 'unknown',
-                'date': match.group('date') if match else 'unknown-date',
-            }
-            logger.info(f"Latest issue cached at {cached_file} ({file_age_days:.1f} days old); skipping download")
-            return cached_file, metadata, False
-        else:
-            logger.info(f"Cached file is {file_age_days:.1f} days old (>13 days); checking for new issue")
 
+    Returns:
+        Tuple of (filepath, metadata)
+    """
     if os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1":
         metadata = {'vol': '00', 'issue': '00', 'date': '2099-01-01'}
         filename = build_filename(metadata)
@@ -525,11 +541,10 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             _ = filepath.write_bytes(b"%PDF-1.4\n" + b"0" * 12000)
             if not validate_pdf(filepath):
                 raise RuntimeError("Mock PDF generation failed validation")
-            logger.info(f"MOCKED - no credentials available. Wrote mock PDF to {filepath}")
-            return filepath, metadata, True
+            logger.info(f"MOCKED - wrote mock PDF to {filepath}")
         else:
             logger.info(f"MOCKED - cached PDF already exists at {filepath}")
-            return filepath, metadata, False
+        return filepath, metadata
 
     logger.info("Launching browser for DSIJ login and download")
 
@@ -632,7 +647,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 
             if check_cache(cache_dir, filename):
                 logger.info(f"Latest issue already cached at {filepath}; skipping download")
-                return filepath, metadata, False
+                return filepath, metadata
 
             cookies = context.cookies()
             cookie_str = "; ".join([f"{c.get('name', '')}={c.get('value', '')}" for c in cookies])
@@ -705,7 +720,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             encrypted_path.unlink(missing_ok=True)
             logger.info(f"Decrypted and saved to {filepath}")
-            return filepath, metadata, True
+            return filepath, metadata
 
         finally:
             logger.info("Closing browser")
@@ -726,11 +741,12 @@ if __name__ == "__main__":
             password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
         
         logger.info(f"Using username: {username[:10]}...")
-        filepath, metadata, is_new = download_latest_issue(username, password, cache_dir)
-        logger.info(f"Latest issue ready: {filepath} (metadata={metadata}, is_new={is_new})")
-        
-        if not is_new:
-            logger.info("Using cached file; skipping email send")
+        filepath, metadata = download_latest_issue(username, password, cache_dir)
+        logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
+
+        filename = filepath.name
+        if was_sent(cache_dir, filename):
+            logger.info(f"Email already sent for {filename}; skipping")
             sys.exit(0)
         
         try:
@@ -755,6 +771,7 @@ if __name__ == "__main__":
         
         if send_email(smtp_config, recipients, metadata, filepath):
             logger.info("Email sent successfully")
+            mark_sent(cache_dir, filename)
             sys.exit(0)
         else:
             logger.error("Failed to send email")
