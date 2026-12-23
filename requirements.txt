@@ -2,3 +2,4 @@ playwright
 keyring
 requests
 beautifulsoup4
+PyMuPDF

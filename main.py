@@ -369,6 +369,37 @@ def check_file_size(filepath: Path, max_mb: int = 25) -> bool:
     return True
 
 
+def build_digest_pdf(input_path: Path, output_path: Path) -> bool:
+    """
+    Run the DSIJ parser to produce a digest PDF containing only the
+    relevant sections (Choice Scrip, Low Priced Scrip, Technicals,
+    Stock Recommendations, Kerbside, Special Supplement).
+
+    Args:
+        input_path: Path to decrypted full DSIJ PDF
+        output_path: Path to write the digest PDF
+
+    Returns:
+        True on success (output_path was written), False on failure.
+    """
+    try:
+        # Import lazily so the module is not required unless parsing is used
+        from parser import build_digest  # noqa: PLC0415
+        import fitz
+    except ImportError as e:
+        logger.error(f"Parser dependencies not available: {e}")
+        return False
+
+    try:
+        summary = build_digest(input_path, output_path, verbose=False)
+        pages_included = sum(len(v) for v in summary.values())
+        logger.info(f"Digest built: {pages_included} pages across {len(summary)} sections → {output_path}")
+        return output_path.exists() and output_path.stat().st_size > 0
+    except Exception as e:
+        logger.error(f"Failed to build digest PDF: {e}")
+        return False
+
+
 def compress_pdf(input_path: Path, output_path: Path, quality: str = "/ebook") -> bool:
     """
     Compress a PDF using ghostscript.
@@ -827,6 +858,7 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             encrypted_path.unlink(missing_ok=True)
             logger.info(f"Decrypted and saved to {filepath}")
+
             return filepath, metadata
 
         finally:
@@ -838,7 +870,22 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
 if __name__ == "__main__":
     try:
         cache_dir = get_cache_dir()
-        
+
+        # PDF_MODE controls which PDF(s) are emailed.
+        # reduced: digest (key sections only) — default
+        # full:    full decrypted magazine
+        # both:    send digest first, then full PDF
+        pdf_mode = os.environ.get("DSIJ_PDF_MODE", "reduced").strip().lower()
+        if pdf_mode not in ("reduced", "full", "both"):
+            logger.warning(f"Unknown DSIJ_PDF_MODE={pdf_mode!r}; defaulting to 'reduced'")
+            pdf_mode = "reduced"
+        logger.info(f"PDF mode: {pdf_mode}")
+
+        # FORCE_RESEND skips the sent-marker check and re-emails regardless.
+        force_resend = os.environ.get("DSIJ_FORCE_RESEND", "0") == "1"
+        if force_resend:
+            logger.info("DSIJ_FORCE_RESEND=1 — sent-marker check will be skipped")
+
         mock_login = os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1"
         if mock_login:
             username = "mock-user"
@@ -846,16 +893,16 @@ if __name__ == "__main__":
         else:
             username = get_credential('DSIJ_USERNAME', 'dsij.in', 'username')
             password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
-        
-        logger.info(f"Using username: {username[:10]}...")
-        filepath, metadata = download_latest_issue(username, password, cache_dir)
-        logger.info(f"Latest issue ready: {filepath} (metadata={metadata})")
 
-        filename = filepath.name
-        if was_sent(cache_dir, filename):
-            logger.info(f"Email already sent for {filename}; skipping")
+        logger.info(f"Using username: {username[:10]}...")
+        full_pdf, metadata = download_latest_issue(username, password, cache_dir)
+        logger.info(f"Latest issue ready: {full_pdf} (metadata={metadata})")
+
+        full_filename = full_pdf.name
+        if not force_resend and was_sent(cache_dir, full_filename):
+            logger.info(f"Email already sent for {full_filename}; skipping (set DSIJ_FORCE_RESEND=1 to override)")
             sys.exit(0)
-        
+
         try:
             smtp_host = get_credential('SMTP_HOST', 'dsij.in', 'smtp_host')
             smtp_port = get_credential('SMTP_PORT', smtp_host, 'port')
@@ -868,22 +915,46 @@ if __name__ == "__main__":
         except ValueError as e:
             logger.warning(f"Email credentials not configured: {e} - skipping email send")
             sys.exit(0)
-        
+
         smtp_config: dict[str, str] = {
             'host': smtp_host,
             'port': smtp_port,
             'user': smtp_user,
             'password': smtp_pass,
         }
-        
-        if send_email(smtp_config, recipients, metadata, filepath):
-            logger.info("Email sent successfully")
-            mark_sent(cache_dir, filename)
+
+        # Build the list of (pdf_path, label) to send based on pdf_mode.
+        to_send: list[tuple[Path, str]] = []
+
+        if pdf_mode in ("reduced", "both"):
+            digest_path = cache_dir / full_filename.replace(".pdf", "-digest.pdf")
+            if digest_path.exists():
+                logger.info(f"Reusing existing digest: {digest_path}")
+            elif build_digest_pdf(full_pdf, digest_path):
+                logger.info(f"Digest built: {digest_path}")
+            else:
+                logger.warning("Digest build failed; falling back to full PDF for reduced send")
+                digest_path = full_pdf
+            to_send.append((digest_path, "digest"))
+
+        if pdf_mode in ("full", "both"):
+            to_send.append((full_pdf, "full"))
+
+        all_ok = True
+        for pdf_path, label in to_send:
+            logger.info(f"Sending {label} PDF: {pdf_path}")
+            if send_email(smtp_config, recipients, metadata, pdf_path):
+                logger.info(f"{label} email sent successfully")
+            else:
+                logger.error(f"Failed to send {label} email")
+                all_ok = False
+
+        if all_ok:
+            mark_sent(cache_dir, full_filename)
             sys.exit(0)
         else:
-            logger.error("Failed to send email")
             sys.exit(1)
-            
+
     except Exception as e:
         logger.error(f"Failed to fetch latest DSIJ issue: {e}")
         sys.exit(1)
