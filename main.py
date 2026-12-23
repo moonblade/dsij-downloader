@@ -680,6 +680,11 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             save_debug_html("04_magazine_page")
 
             logger.info("Extracting latest issue metadata and PDF key")
+            # For issue-specific pages (e.g. issue-page/1135), wait for client-side render
+            try:
+                page.wait_for_selector("strong:has-text('Issue Date'), strong:has-text('Issue No')", timeout=15000)
+            except Exception:
+                logger.warning("Issue metadata selectors not found after 15s; proceeding with available HTML")
             page_text = page.content()
             
             pdf_key_match = re.search(r'productattachment/MagazineFNIIssues/[^"\']+\.pdf', page_text)
@@ -689,6 +694,9 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*[,\s]*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
             if not vol_issue_match:
                 vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)", page_text, re.IGNORECASE)
+            if not vol_issue_match:
+                # Fallback: extract from preload image URL e.g. /Vol.42IssueNo.01.jpg
+                vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)\.jpg", page_text, re.IGNORECASE)
             if not vol_issue_match:
                 vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
             if not vol_issue_match:
