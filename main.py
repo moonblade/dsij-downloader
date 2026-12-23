@@ -646,88 +646,102 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                     "Check dsij.in SSO status and insights.dsij.in connectivity."
                 )
 
-            # Allow overriding the target issue page via env var (for backfilling missed issues)
-            issue_url_override = os.environ.get("DSIJ_ISSUE_URL", "").strip()
-
-            if issue_url_override:
-                logger.info(f"DSIJ_ISSUE_URL set — navigating directly to: {issue_url_override}")
-                page.goto(issue_url_override, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_load_state("networkidle", timeout=30000)
-            else:
-                # Click the "Access" button for the DSIJ Magazine Online subscription
-                # Selector updated: dashboard now uses aria-label instead of href with product ID
-                access_selectors = [
-                    "[aria-label*='Access DSIJ Magazine']",
-                    "a[href*='dsij-magazine-online']",
-                    "a[href*='productid/22']",
-                ]
-                access_selector = ", ".join(access_selectors)
-                page.wait_for_selector(access_selector, timeout=30000)
-                
-                logger.info("Clicking through to magazine subscription")
-                page.click(access_selector)
-                page.wait_for_load_state("domcontentloaded", timeout=60000)
-                # Wait for redirect from client-side navigation
-                if "subscription-dashboard" in page.url and "magazine" not in page.url:
-                    logger.info("Waiting for magazine page navigation...")
-                    try:
-                        page.wait_for_url(lambda url: "magazine" in url or "issue" in url, timeout=15000)
-                    except Exception:
-                        pass
+            # Click the "Access" button for the DSIJ Magazine Online subscription
+            # Selector updated: dashboard now uses aria-label instead of href with product ID
+            access_selectors = [
+                "[aria-label*='Access DSIJ Magazine']",
+                "a[href*='dsij-magazine-online']",
+                "a[href*='productid/22']",
+            ]
+            access_selector = ", ".join(access_selectors)
+            page.wait_for_selector(access_selector, timeout=30000)
+            
+            logger.info("Clicking through to magazine subscription")
+            page.click(access_selector)
+            page.wait_for_load_state("domcontentloaded", timeout=60000)
+            # Wait for redirect from client-side navigation
+            if "subscription-dashboard" in page.url and "magazine" not in page.url:
+                logger.info("Waiting for magazine page navigation...")
+                try:
+                    page.wait_for_url(lambda url: "magazine" in url or "issue" in url, timeout=15000)
+                except Exception:
+                    pass
             logger.info(f"Magazine page URL: {page.url}")
+
+            # Allow selecting a specific issue by issue number (for backfilling missed issues)
+            # e.g. DSIJ_ISSUE_NUMBER=1 selects the second-latest issue (0-indexed from top)
+            issue_index = int(os.environ.get("DSIJ_ISSUE_INDEX", "0"))
+            if issue_index > 0:
+                logger.info(f"DSIJ_ISSUE_INDEX={issue_index} — selecting non-latest issue from listing")
             
             page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export'), img[alt='DSIJ Magazine Online']", timeout=30000)
             save_debug_html("04_magazine_page")
 
             logger.info("Extracting latest issue metadata and PDF key")
-            # For issue-specific pages (e.g. issue-page/1135), wait for client-side render
+            # Wait for client-side rendered content (issue listings on the magazine page)
             try:
                 page.wait_for_selector("strong:has-text('Issue Date'), strong:has-text('Issue No')", timeout=15000)
             except Exception:
                 logger.warning("Issue metadata selectors not found after 15s; proceeding with available HTML")
             page_text = page.content()
-            
+
+            # Extract all vol/issue/date entries from the page (up to 5 issues listed)
+            # Pattern: "Issue Date : DD Month YYYY" then "Vol. N Issue No. N"
+            all_issues = re.findall(
+                r"Issue Date\s*:?\s*</strong>\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4}).*?Issue No\s*:?\s*</strong>\s*Vol\.\s*(\d+)\s*Issue No\.\s*(\d+)",
+                page_text,
+                re.DOTALL,
+            )
+            logger.info(f"Found {len(all_issues)} issues on page: {all_issues}")
+
+            class _IssueMatch:
+                """Duck-typed match object compatible with .group(1) and .group(2) calls."""
+                def __init__(self, vol, issue):
+                    self._vol = vol
+                    self._issue = issue
+                def group(self, n):
+                    return self._vol if n == 1 else self._issue
+
+            issue_date_str = None
+            if all_issues and issue_index < len(all_issues):
+                selected = all_issues[issue_index]
+                issue_date_str, vol_num_str, issue_num_str = selected
+                vol_issue_match = _IssueMatch(vol_num_str.strip(), issue_num_str.strip())
+                logger.info(f"Selected issue index {issue_index}: Vol.{vol_num_str} Issue {issue_num_str}, date={issue_date_str}")
+            elif all_issues:
+                logger.warning(f"DSIJ_ISSUE_INDEX={issue_index} out of range ({len(all_issues)} issues), using index 0")
+                selected = all_issues[0]
+                issue_date_str, vol_num_str, issue_num_str = selected
+                vol_issue_match = _IssueMatch(vol_num_str.strip(), issue_num_str.strip())
+            else:
+                # Fallback: first vol/issue regex match in page
+                vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*[,\s]*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
+                if not vol_issue_match:
+                    vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)", page_text, re.IGNORECASE)
+                if not vol_issue_match:
+                    vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)\.jpg", page_text, re.IGNORECASE)
+                if not vol_issue_match:
+                    vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
+                if not vol_issue_match:
+                    logger.error("Page content sample: " + page_text[:2000])
+                    raise RuntimeError("Could not extract volume/issue from latest DSIJ issue page")
+
             pdf_key_match = re.search(r'productattachment/MagazineFNIIssues/[^"\']+\.pdf', page_text)
             if not pdf_key_match:
                 pdf_key_match = re.search(r'DSIJ\d+\.pdf', page_text)
-            
-            vol_issue_match = re.search(r"Vol\.?\s*(\d+)\s*[,\s]*Issue\s*(?:No\.?\s*)?(\d+)", page_text, re.IGNORECASE)
-            if not vol_issue_match:
-                vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)", page_text, re.IGNORECASE)
-            if not vol_issue_match:
-                # Fallback: extract from preload image URL e.g. /Vol.42IssueNo.01.jpg
-                vol_issue_match = re.search(r"Vol\.?(\d+)IssueNo\.?(\d+)\.jpg", page_text, re.IGNORECASE)
-            if not vol_issue_match:
-                vol_issue_match = re.search(r"Volume\s*(\d+).*?Issue\s*(\d+)", page_text, re.IGNORECASE | re.DOTALL)
-            if not vol_issue_match:
-                logger.error("Page content sample: " + page_text[:2000])
-                raise RuntimeError("Could not extract volume/issue from latest DSIJ issue page")
 
-            # Extract issue date from the structured "Issue Date :" field (most reliable)
-            # Format on page: "Issue Date : 14 December 2026"
-            issue_date_match = re.search(
-                r"Issue Date\s*:?\s*</strong>\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
-                page_text,
-            )
-            if not issue_date_match:
-                # Fallback: look for DD Month YYYY pattern near "Issue Date"
-                issue_date_match = re.search(
-                    r"Issue Date[^<]{0,20}(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
-                    page_text,
-                )
-
-            if issue_date_match:
-                from datetime import datetime
+            # Convert issue date string (already extracted above from all_issues, or fall back)
+            from datetime import datetime as _dt
+            if issue_date_str:
                 try:
-                    issue_date = datetime.strptime(issue_date_match.group(1).strip(), "%d %B %Y")
-                    date_str = issue_date.strftime("%Y-%m-%d")
+                    date_str = _dt.strptime(issue_date_str.strip(), "%d %B %Y").strftime("%Y-%m-%d")
                 except ValueError:
-                    date_str = issue_date_match.group(1).strip()
+                    date_str = issue_date_str.strip()
             else:
                 # Last resort: first YYYY-MM-DD in page (may be today's date, not issue date)
                 fallback = re.search(r"(\d{4}-\d{2}-\d{2})", page_text)
                 date_str = fallback.group(1) if fallback else "unknown-date"
-                logger.warning(f"Could not extract issue date from 'Issue Date :' field, using fallback: {date_str}")
+                logger.warning(f"Could not extract issue date, using fallback: {date_str}")
 
             metadata = {
                 'vol': vol_issue_match.group(1),
