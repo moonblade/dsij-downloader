@@ -578,8 +578,26 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             logger.info("Filling password")
             page.fill("input#password", password)
 
+            logger.info("Dismissing any popup that may intercept submit click")
+            try:
+                page.evaluate("""
+                    document.querySelectorAll('#Popup, .modal.show, [data-display="afterDelay"]').forEach(el => {
+                        el.style.display = 'none';
+                        el.classList.remove('show');
+                    });
+                    document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+                    document.body.classList.remove('modal-open');
+                """)
+                logger.info("Popup dismissed via JS")
+            except Exception as e:
+                logger.warning(f"Could not dismiss popup: {e}")
+
             logger.info("Clicking submit button")
-            page.click("button[type='submit']")
+            try:
+                page.click("button[type='submit']")
+            except Exception:
+                logger.warning("Normal click failed, using JS submit as fallback")
+                page.evaluate("document.querySelector('form').submit()")
 
             page.wait_for_load_state("networkidle", timeout=60000)
             save_debug_html("02_after_login")
@@ -607,6 +625,24 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             logger.info(f"Current URL after insights nav: {page.url}")
             save_debug_html("03_insights_dashboard")
+
+            # Check if insights.dsij.in auth succeeded or if we landed on the sign-in page
+            if "auth/signin" in page.url or page.locator("input[type='password']").count() > 0:
+                logger.warning("Insights SSO auth failed — landed on sign-in page. Trying explicit insights login.")
+                # insights.dsij.in uses OIDC with token from dsij.in auth callback URL hash
+                # Try navigating to the dsij.in login which should redirect with an access_token
+                page.goto("https://www.dsij.in/web/login", wait_until="networkidle", timeout=60000)
+                # Already logged in, dsij.in should redirect or we can grab the insights token
+                # Navigate back to insights — after dsij.in session is fresh it may redirect properly
+                page.goto("https://www.dsij.in/for-investor/magazine", wait_until="networkidle", timeout=60000)
+                save_debug_html("03b_dsij_magazine_fallback")
+                # Try the subscription dashboard again
+                page.goto("https://insights.dsij.in/subscription-dashboard", wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_load_state("networkidle", timeout=30000)
+                save_debug_html("03c_insights_retry")
+                if "auth/signin" in page.url:
+                    raise RuntimeError("Insights.dsij.in authentication failed after retry — SSO token not transferred")
+
             page.wait_for_selector("a[href*='dsij-magazine-online'], a[href*='productid/22']", timeout=30000)
             
             logger.info("Clicking through to magazine subscription")
