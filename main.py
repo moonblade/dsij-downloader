@@ -646,13 +646,29 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
                     "Check dsij.in SSO status and insights.dsij.in connectivity."
                 )
 
-            page.wait_for_selector("a[href*='dsij-magazine-online'], a[href*='productid/22']", timeout=30000)
+            # Click the "Access" button for the DSIJ Magazine Online subscription
+            # Selector updated: dashboard now uses aria-label instead of href with product ID
+            access_selectors = [
+                "[aria-label*='Access DSIJ Magazine']",
+                "a[href*='dsij-magazine-online']",
+                "a[href*='productid/22']",
+            ]
+            access_selector = ", ".join(access_selectors)
+            page.wait_for_selector(access_selector, timeout=30000)
             
             logger.info("Clicking through to magazine subscription")
-            page.click("a[href*='dsij-magazine-online'], a[href*='productid/22']")
+            page.click(access_selector)
             page.wait_for_load_state("domcontentloaded", timeout=60000)
+            # Wait for redirect from client-side navigation
+            if "subscription-dashboard" in page.url and "magazine" not in page.url:
+                logger.info("Waiting for magazine page navigation...")
+                try:
+                    page.wait_for_url(lambda url: "magazine" in url or "issue" in url, timeout=15000)
+                except Exception:
+                    pass
+            logger.info(f"Magazine page URL: {page.url}")
             
-            page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export')", timeout=30000)
+            page.wait_for_selector("img[alt='Magazine Cover'], button:has-text('PDF'), button:has-text('Export'), img[alt='DSIJ Magazine Online']", timeout=30000)
             save_debug_html("04_magazine_page")
 
             logger.info("Extracting latest issue metadata and PDF key")
