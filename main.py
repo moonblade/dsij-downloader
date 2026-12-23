@@ -462,7 +462,9 @@ def create_nxe_share(nxe_base_url: str, nxe_token: str, nxe_path: str,
         is_directory: True for a folder share, False for a file share
 
     Returns:
-        Share URL string, or None on failure.
+        Tuple of (shareUrl, directFileUrl), either may be None on failure.
+        shareUrl      — browse page (good for folders)
+        directFileUrl — direct download endpoint (good for files)
     """
     import urllib.request as _req
     import json as _json
@@ -487,12 +489,20 @@ def create_nxe_share(nxe_base_url: str, nxe_token: str, nxe_path: str,
     try:
         with _req.urlopen(request, timeout=15) as resp:
             data = _json.loads(resp.read())
-        url = data.get("shareUrl")
-        logger.info(f"NXE share created: {url} for {nxe_path}")
-        return url
+        # directFileUrl is returned as an internal URL; rewrite host to public one
+        share_url  = data.get("shareUrl")          # https://browse.moonblade.work/share/TOKEN
+        direct_url = data.get("directFileUrl")     # https://browse.moonblade.work/api/share/TOKEN
+        # If the API was called via internal URL the host may differ — normalise to public
+        public_host = "https://browse.moonblade.work"
+        if direct_url and not direct_url.startswith(public_host):
+            from urllib.parse import urlparse
+            parsed = urlparse(direct_url)
+            direct_url = public_host + parsed.path + ("?" + parsed.query if parsed.query else "")
+        logger.info(f"NXE share created: {share_url} (direct: {direct_url}) for {nxe_path}")
+        return share_url, direct_url
     except Exception as exc:
         logger.error(f"Failed to create NXE share for {nxe_path}: {exc}")
-        return None
+        return None, None
 
 
 def _pdf_to_nxe_path(cache_dir: Path, pdf_path: Path) -> str:
@@ -1061,23 +1071,24 @@ if __name__ == "__main__":
         # --- Create NextExplorer share links ---
         links: dict[str, str] = {}
         if nxe_token:
-            # Folder link (output dir)
+            # Folder — browse link (shareUrl)
             folder_nxe_path = "config/dsij/output"
-            folder_url = create_nxe_share(nxe_base_url, nxe_token, folder_nxe_path, is_directory=True)
-            if folder_url:
-                links["Folder"] = folder_url
+            folder_share, _ = create_nxe_share(nxe_base_url, nxe_token, folder_nxe_path, is_directory=True)
+            if folder_share:
+                links["Folder"] = folder_share
 
+            # Files — direct download link (directFileUrl)
             if digest_pdf and pdf_mode in ("reduced", "both"):
                 digest_nxe_path = _pdf_to_nxe_path(cache_dir, digest_pdf)
-                url = create_nxe_share(nxe_base_url, nxe_token, digest_nxe_path)
-                if url:
-                    links["Digest (key sections)"] = url
+                _, direct = create_nxe_share(nxe_base_url, nxe_token, digest_nxe_path)
+                if direct:
+                    links["Digest (key sections)"] = direct
 
             if pdf_mode in ("full", "both"):
                 full_nxe_path = _pdf_to_nxe_path(cache_dir, full_pdf)
-                url = create_nxe_share(nxe_base_url, nxe_token, full_nxe_path)
-                if url:
-                    links["Full magazine"] = url
+                _, direct = create_nxe_share(nxe_base_url, nxe_token, full_nxe_path)
+                if direct:
+                    links["Full magazine"] = direct
         else:
             logger.warning("NXE_TOKEN not set — falling back to attachment email")
 
