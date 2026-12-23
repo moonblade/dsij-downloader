@@ -450,18 +450,141 @@ def compress_pdf(input_path: Path, output_path: Path, quality: str = "/ebook") -
         return False
 
 
+def create_nxe_share(nxe_base_url: str, nxe_token: str, nxe_path: str,
+                     is_directory: bool = False) -> str | None:
+    """
+    Create a public read-only share in NextExplorer and return the share URL.
+
+    Args:
+        nxe_base_url: Base URL of NextExplorer, e.g. 'https://browse.moonblade.work'
+        nxe_token:    API bearer token
+        nxe_path:     Path relative to NAS root, e.g. 'config/dsij/output/file.pdf'
+        is_directory: True for a folder share, False for a file share
+
+    Returns:
+        Share URL string, or None on failure.
+    """
+    import urllib.request as _req
+    import json as _json
+
+    payload = _json.dumps({
+        "sourcePath": nxe_path,
+        "sourceSpace": "volume",
+        "isDirectory": is_directory,
+        "sharingType": "anyone",
+        "accessMode": "readonly",
+    }).encode()
+
+    request = _req.Request(
+        f"{nxe_base_url.rstrip('/')}/api/shares",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {nxe_token}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with _req.urlopen(request, timeout=15) as resp:
+            data = _json.loads(resp.read())
+        url = data.get("shareUrl")
+        logger.info(f"NXE share created: {url} for {nxe_path}")
+        return url
+    except Exception as exc:
+        logger.error(f"Failed to create NXE share for {nxe_path}: {exc}")
+        return None
+
+
+def _pdf_to_nxe_path(cache_dir: Path, pdf_path: Path) -> str:
+    """
+    Convert an absolute pod path like /cache/output/dsij-2026-12-14.pdf
+    to a NextExplorer volume path like config/dsij/output/dsij-2026-12-14.pdf.
+
+    The cache dir is mounted from NFS at /mnt/primary/root/config/dsij,
+    so we strip the leading /cache prefix and prepend config/dsij.
+    """
+    try:
+        rel = pdf_path.relative_to(cache_dir)
+    except ValueError:
+        rel = Path(pdf_path.name)
+    return f"config/dsij/{rel}"
+
+
+def _smtp_connect(smtp_config: dict[str, str]):
+    """Open and return an authenticated SMTP connection."""
+    port = int(smtp_config['port'])
+    logger.info(f"Connecting to SMTP server {smtp_config['host']}:{port}")
+    if port == 465:
+        server = smtplib.SMTP_SSL(smtp_config['host'], port, timeout=300)
+    else:
+        server = smtplib.SMTP(smtp_config['host'], port, timeout=300)
+        server.ehlo()
+        logger.info("Starting TLS")
+        server.starttls()
+        server.ehlo()
+    logger.info("Logging in")
+    server.login(smtp_config['user'], smtp_config['password'])
+    return server
+
+
+def send_email_with_links(
+    smtp_config: dict[str, str],
+    recipients: list[str],
+    metadata: dict[str, str],
+    links: dict[str, str],          # label -> URL, e.g. {'Digest': '...', 'Full': '...', 'Folder': '...'}
+) -> bool:
+    """
+    Send a text-only email with NextExplorer download links (no attachment).
+
+    Args:
+        smtp_config: SMTP connection config
+        recipients:  List of recipient email addresses
+        metadata:    Issue metadata for subject/body
+        links:       Dict of label -> share URL to include in the email body
+
+    Returns:
+        True on success, False on failure.
+    """
+    vol   = metadata.get('vol', '')
+    issue = metadata.get('issue', '')
+    date  = metadata.get('date', '')
+
+    subject = (
+        f"DSIJ Magazine - Vol.{vol} Issue No.{issue} - {date}"
+        if vol and issue and date else "DSIJ Magazine - Latest Issue"
+    )
+
+    link_lines = "\n".join(f"  {label}: {url}" for label, url in links.items())
+    body = (
+        f"DSIJ Magazine - Vol.{vol} Issue No.{issue} ({date})\n\n"
+        f"Download links (NextExplorer):\n{link_lines}\n"
+    )
+
+    msg = MIMEMultipart()
+    msg['From']    = smtp_config['user']
+    msg['To']      = ', '.join(recipients)
+    msg['Subject'] = subject
+    msg.attach(MIMEText(body, 'plain'))
+
+    try:
+        server = _smtp_connect(smtp_config)
+        try:
+            server.send_message(msg)
+            logger.info(f"Email with links sent successfully to {len(recipients)} recipient(s)")
+            return True
+        finally:
+            try:
+                server.quit()
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.error(f"Failed to send email with links: {exc}")
+        return False
+
+
 def send_email(smtp_config: dict[str, str], recipients: list[str], metadata: dict[str, str], pdf_path: Path) -> bool:
     """
-    Send email with PDF attachment via SMTP.
-    
-    Args:
-        smtp_config: Dictionary with keys 'host', 'port', 'user', 'password'
-        recipients: List of email addresses to send to
-        metadata: Dictionary with keys 'vol', 'issue', 'date' for subject line
-        pdf_path: Path to PDF file to attach
-        
-    Returns:
-        True on success, False on failure
+    Send email with PDF attachment via SMTP (fallback when NXE sharing unavailable).
     """
     try:
         # Check file size before sending; attempt ghostscript compression if too large
@@ -479,60 +602,33 @@ def send_email(smtp_config: dict[str, str], recipients: list[str], metadata: dic
             else:
                 logger.error(f"PDF compression failed, cannot send: {pdf_path}")
                 return False
-        
-        # Build email subject
-        vol = metadata.get('vol', '')
+
+        vol   = metadata.get('vol', '')
         issue = metadata.get('issue', '')
-        date = metadata.get('date', '')
-        
-        if vol and issue and date:
-            subject = f"DSIJ Magazine - Vol.{vol} Issue No.{issue} - {date}"
-        else:
-            subject = "DSIJ Magazine - Latest Issue"
-        
-        # Create message
+        date  = metadata.get('date', '')
+        subject = (
+            f"DSIJ Magazine - Vol.{vol} Issue No.{issue} - {date}"
+            if vol and issue and date else "DSIJ Magazine - Latest Issue"
+        )
+
         msg = MIMEMultipart()
-        msg['From'] = smtp_config['user']
-        msg['To'] = ', '.join(recipients)
+        msg['From']    = smtp_config['user']
+        msg['To']      = ', '.join(recipients)
         msg['Subject'] = subject
-        
-        # Add plain text body
-        body = f"""
-Latest DSIJ Magazine Issue
+        msg.attach(MIMEText(
+            f"DSIJ Magazine - Vol.{vol} Issue No.{issue} ({date})\n\nSee attached PDF.",
+            'plain'
+        ))
 
-Volume: {vol}
-Issue: {issue}
-Date: {date}
-
-Please see attached PDF.
-"""
-        msg.attach(MIMEText(body, 'plain'))
-        
-        # Attach PDF
         with open(pdf_path, 'rb') as attachment:
             part = MIMEBase('application', 'octet-stream')
             part.set_payload(attachment.read())
-        
         encoders.encode_base64(part)
         part.add_header('Content-Disposition', f'attachment; filename= {pdf_path.name}')
         msg.attach(part)
-        
-        # Connect and send
-        port = int(smtp_config['port'])
-        logger.info(f"Connecting to SMTP server {smtp_config['host']}:{port}")
-        
-        if port == 465:
-            server = smtplib.SMTP_SSL(smtp_config['host'], port, timeout=300)
-        else:
-            server = smtplib.SMTP(smtp_config['host'], port, timeout=300)
-            server.ehlo()
-            logger.info("Starting TLS")
-            server.starttls()
-            server.ehlo()
-        
+
+        server = _smtp_connect(smtp_config)
         try:
-            logger.info("Logging in")
-            server.login(smtp_config['user'], smtp_config['password'])
             logger.info(f"Sending message ({pdf_path.stat().st_size / 1024 / 1024:.1f}MB attachment)")
             server.send_message(msg)
             logger.info(f"Email sent successfully to {len(recipients)} recipient(s)")
@@ -542,7 +638,7 @@ Please see attached PDF.
                 server.quit()
             except Exception:
                 pass
-        
+
     except Exception as e:
         logger.error(f"Failed to send email: {e}")
         return False
@@ -783,6 +879,12 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             filename = build_filename(metadata)
             filepath = cache_dir / filename
 
+            # Also accept the PDF if it was already moved to the output subdir
+            output_filepath = cache_dir / "output" / filename
+            if output_filepath.exists():
+                logger.info(f"Latest issue already in output dir: {output_filepath}; skipping download")
+                return output_filepath, metadata
+
             if check_cache(cache_dir, filename):
                 logger.info(f"Latest issue already cached at {filepath}; skipping download")
                 return filepath, metadata
@@ -871,20 +973,26 @@ if __name__ == "__main__":
     try:
         cache_dir = get_cache_dir()
 
-        # PDF_MODE controls which PDF(s) are emailed.
-        # reduced: digest (key sections only) — default
-        # full:    full decrypted magazine
-        # both:    send digest first, then full PDF
-        pdf_mode = os.environ.get("DSIJ_PDF_MODE", "reduced").strip().lower()
+        # PDFs are saved to <cache_dir>/output/ to keep the cache root tidy.
+        output_dir = cache_dir / "output"
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # PDF_MODE controls which PDF(s) are shared/emailed.
+        # reduced: digest only  |  full: full PDF only  |  both: both (default)
+        pdf_mode = os.environ.get("DSIJ_PDF_MODE", "both").strip().lower()
         if pdf_mode not in ("reduced", "full", "both"):
-            logger.warning(f"Unknown DSIJ_PDF_MODE={pdf_mode!r}; defaulting to 'reduced'")
-            pdf_mode = "reduced"
+            logger.warning(f"Unknown DSIJ_PDF_MODE={pdf_mode!r}; defaulting to 'both'")
+            pdf_mode = "both"
         logger.info(f"PDF mode: {pdf_mode}")
 
         # FORCE_RESEND skips the sent-marker check and re-emails regardless.
         force_resend = os.environ.get("DSIJ_FORCE_RESEND", "0") == "1"
         if force_resend:
             logger.info("DSIJ_FORCE_RESEND=1 — sent-marker check will be skipped")
+
+        # NextExplorer credentials for share-link emails
+        nxe_token    = os.environ.get("NXE_TOKEN", "")
+        nxe_base_url = os.environ.get("NXE_BASE_URL", "https://browse.moonblade.work")
 
         mock_login = os.environ.get("DSIJ_MOCK_LOGIN", "0") == "1"
         if mock_login:
@@ -895,10 +1003,24 @@ if __name__ == "__main__":
             password = get_credential('DSIJ_PASSWORD', 'dsij.in', 'password')
 
         logger.info(f"Using username: {username[:10]}...")
-        full_pdf, metadata = download_latest_issue(username, password, cache_dir)
+        # download_latest_issue saves the full PDF into cache_dir;
+        # move it to output_dir afterwards.
+        full_pdf_in_cache, metadata = download_latest_issue(username, password, cache_dir)
+        full_filename = full_pdf_in_cache.name
+
+        # Move the full PDF into output_dir (idempotent if already there)
+        full_pdf = output_dir / full_filename
+        if full_pdf_in_cache.resolve() == full_pdf.resolve():
+            logger.info(f"Full PDF already in output dir: {full_pdf}")
+        elif full_pdf.exists():
+            logger.info(f"Full PDF already in output dir: {full_pdf}")
+            full_pdf_in_cache.unlink(missing_ok=True)
+        else:
+            full_pdf_in_cache.rename(full_pdf)
+            logger.info(f"Moved full PDF to output dir: {full_pdf}")
+
         logger.info(f"Latest issue ready: {full_pdf} (metadata={metadata})")
 
-        full_filename = full_pdf.name
         if not force_resend and was_sent(cache_dir, full_filename):
             logger.info(f"Email already sent for {full_filename}; skipping (set DSIJ_FORCE_RESEND=1 to override)")
             sys.exit(0)
@@ -923,33 +1045,61 @@ if __name__ == "__main__":
             'password': smtp_pass,
         }
 
-        # Build the list of (pdf_path, label) to send based on pdf_mode.
-        to_send: list[tuple[Path, str]] = []
-
+        # --- Build digest if needed ---
+        digest_pdf: Path | None = None
         if pdf_mode in ("reduced", "both"):
-            digest_path = cache_dir / full_filename.replace(".pdf", "-digest.pdf")
-            if digest_path.exists():
-                logger.info(f"Reusing existing digest: {digest_path}")
-            elif build_digest_pdf(full_pdf, digest_path):
-                logger.info(f"Digest built: {digest_path}")
+            digest_filename = full_filename.replace(".pdf", "-digest.pdf")
+            digest_pdf = output_dir / digest_filename
+            if digest_pdf.exists():
+                logger.info(f"Reusing existing digest: {digest_pdf}")
+            elif build_digest_pdf(full_pdf, digest_pdf):
+                logger.info(f"Digest built: {digest_pdf}")
             else:
-                logger.warning("Digest build failed; falling back to full PDF for reduced send")
-                digest_path = full_pdf
-            to_send.append((digest_path, "digest"))
+                logger.warning("Digest build failed; digest will not be shared")
+                digest_pdf = None
 
-        if pdf_mode in ("full", "both"):
-            to_send.append((full_pdf, "full"))
+        # --- Create NextExplorer share links ---
+        links: dict[str, str] = {}
+        if nxe_token:
+            # Folder link (output dir)
+            folder_nxe_path = "config/dsij/output"
+            folder_url = create_nxe_share(nxe_base_url, nxe_token, folder_nxe_path, is_directory=True)
+            if folder_url:
+                links["Folder"] = folder_url
 
-        all_ok = True
-        for pdf_path, label in to_send:
-            logger.info(f"Sending {label} PDF: {pdf_path}")
-            if send_email(smtp_config, recipients, metadata, pdf_path):
-                logger.info(f"{label} email sent successfully")
-            else:
-                logger.error(f"Failed to send {label} email")
-                all_ok = False
+            if digest_pdf and pdf_mode in ("reduced", "both"):
+                digest_nxe_path = _pdf_to_nxe_path(cache_dir, digest_pdf)
+                url = create_nxe_share(nxe_base_url, nxe_token, digest_nxe_path)
+                if url:
+                    links["Digest (key sections)"] = url
 
-        if all_ok:
+            if pdf_mode in ("full", "both"):
+                full_nxe_path = _pdf_to_nxe_path(cache_dir, full_pdf)
+                url = create_nxe_share(nxe_base_url, nxe_token, full_nxe_path)
+                if url:
+                    links["Full magazine"] = url
+        else:
+            logger.warning("NXE_TOKEN not set — falling back to attachment email")
+
+        # --- Send email ---
+        if links:
+            # Preferred path: text-only email with share links
+            ok = send_email_with_links(smtp_config, recipients, metadata, links)
+        else:
+            # Fallback: attach whichever PDF(s) we have
+            ok = True
+            for pdf_path, label in (
+                [(digest_pdf, "digest")] if pdf_mode == "reduced"
+                else [(full_pdf, "full")] if pdf_mode == "full"
+                else ([(digest_pdf or full_pdf, "digest"), (full_pdf, "full")])
+            ):
+                if pdf_path is None:
+                    continue
+                if not send_email(smtp_config, recipients, metadata, pdf_path):
+                    logger.error(f"Failed to send {label} attachment email")
+                    ok = False
+
+        if ok:
             mark_sent(cache_dir, full_filename)
             sys.exit(0)
         else:
