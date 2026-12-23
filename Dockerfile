@@ -36,5 +36,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN python -m playwright install chromium
 
 COPY main.py .
+COPY parser.py .
 
 CMD ["python", "main.py"]

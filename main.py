@@ -369,6 +369,37 @@ def check_file_size(filepath: Path, max_mb: int = 25) -> bool:
     return True
 
 
+def build_digest_pdf(input_path: Path, output_path: Path) -> bool:
+    """
+    Run the DSIJ parser to produce a digest PDF containing only the
+    relevant sections (Choice Scrip, Low Priced Scrip, Technicals,
+    Stock Recommendations, Kerbside, Special Supplement).
+
+    Args:
+        input_path: Path to decrypted full DSIJ PDF
+        output_path: Path to write the digest PDF
+
+    Returns:
+        True on success (output_path was written), False on failure.
+    """
+    try:
+        # Import lazily so the module is not required unless parsing is used
+        from parser import build_digest  # noqa: PLC0415
+        import fitz
+    except ImportError as e:
+        logger.error(f"Parser dependencies not available: {e}")
+        return False
+
+    try:
+        summary = build_digest(input_path, output_path, verbose=False)
+        pages_included = sum(len(v) for v in summary.values())
+        logger.info(f"Digest built: {pages_included} pages across {len(summary)} sections → {output_path}")
+        return output_path.exists() and output_path.stat().st_size > 0
+    except Exception as e:
+        logger.error(f"Failed to build digest PDF: {e}")
+        return False
+
+
 def compress_pdf(input_path: Path, output_path: Path, quality: str = "/ebook") -> bool:
     """
     Compress a PDF using ghostscript.
@@ -827,7 +858,15 @@ def download_latest_issue(username: str, password: str, cache_dir: Path) -> tupl
             
             encrypted_path.unlink(missing_ok=True)
             logger.info(f"Decrypted and saved to {filepath}")
-            return filepath, metadata
+
+            # Build digest PDF (key sections only)
+            digest_path = cache_dir / filepath.name.replace(".pdf", "-digest.pdf")
+            if build_digest_pdf(filepath, digest_path):
+                logger.info(f"Using digest PDF for email: {digest_path}")
+                return digest_path, metadata
+            else:
+                logger.warning("Digest build failed; falling back to full PDF")
+                return filepath, metadata
 
         finally:
             logger.info("Closing browser")
